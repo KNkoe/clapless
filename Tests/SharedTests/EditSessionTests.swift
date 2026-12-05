@@ -128,3 +128,48 @@ final class EditSessionTests: XCTestCase {
         XCTAssertTrue(text.contains("on recording 2's camera.mov: cut the cough"))
     }
 }
+
+final class EditResultTests: XCTestCase {
+    private func folder() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    func testAResultCountsOnlyWhenItsVideoIsThere() throws {
+        let dir = try folder()
+        let file = dir.appendingPathComponent("result.json")
+        let video = dir.appendingPathComponent("v1.mp4")
+        XCTAssertNil(EditResult.read(file))
+        try Data(#"{"video": "\#(video.path)", "summary": "Done"}"#.utf8).write(to: file)
+        XCTAssertNil(EditResult.read(file), "named, but not made yet")
+        try Data("x".utf8).write(to: video)
+        XCTAssertEqual(EditResult.read(file)?.video, video.path)
+        XCTAssertEqual(EditResult.read(file)?.summary, "Done")
+        try Data(#"{"video": "\#(video.path)"#.utf8).write(to: file)
+        XCTAssertNil(EditResult.read(file), "still being written")
+        try Data(#"{"problem": "No sound"}"#.utf8).write(to: file)
+        XCTAssertEqual(EditResult.read(file)?.problem, "No sound")
+    }
+
+    func testAnAgentIsStoppedOnceItsResultHasSettled() throws {
+        let dir = try folder()
+        let file = dir.appendingPathComponent("result.json")
+        try Data(#"{"problem": "No sound"}"#.utf8).write(to: file)
+        let result = try XCTUnwrap(EditResult.read(file))
+        XCTAssertFalse(result.settled(at: result.changed.addingTimeInterval(2)), "let it say its last words")
+        XCTAssertTrue(result.settled(at: result.changed.addingTimeInterval(EditResult.grace + 1)))
+    }
+
+    func testADeliveredVideoIsDoneEvenIfStopWasPressed() {
+        XCTAssertEqual(EditSession.Run.State.ended(video: "/v1.mp4", stopped: true), .done)
+        XCTAssertEqual(EditSession.Run.State.ended(video: nil, stopped: true), .stopped)
+        XCTAssertEqual(EditSession.Run.State.ended(video: nil, stopped: false), .failed)
+    }
+
+    func testThePromptTellsTheAgentToEndAfterDelivering() {
+        let prompt = EditPrompt(take: "/t", tracks: [], media: [], notes: "", style: .named(after: "reel"),
+                                skillFile: nil, comments: [], revisionOf: nil, project: nil, result: "/r.json")
+        XCTAssertTrue(prompt.text(slashCommand: false).contains("Then end your turn"))
+    }
+}

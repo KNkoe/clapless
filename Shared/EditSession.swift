@@ -18,7 +18,14 @@ struct EditSession: Codable, Equatable {
     }
 
     struct Run: Codable, Equatable, Identifiable {
-        enum State: String, Codable { case running, done, failed, stopped }
+        enum State: String, Codable {
+            case running, done, failed, stopped
+
+            /// How a run ended. A delivered video counts, even when Stop was pressed after it.
+            static func ended(video: String?, stopped: Bool) -> State {
+                video != nil ? .done : stopped ? .stopped : .failed
+            }
+        }
         var id: Int
         var started: Date
         var finished: Date?
@@ -91,6 +98,35 @@ enum EditClock {
         let whole = Int(s)
         let tenth = Int((s - Double(whole)) * 10)
         return "\(whole / 60):\(String(format: "%02d", whole % 60)).\(tenth)"
+    }
+}
+
+/// What an agent wrote to its run's result.json: the video it delivered, or why it could not.
+struct EditResult: Equatable {
+    var video: String?             // only when the file is there
+    var project: String?
+    var summary: String?
+    var problem: String?
+    var changed: Date              // when the result or its video was last written
+
+    /// How long an agent that has delivered gets to say its last words before it is stopped.
+    static let grace: TimeInterval = 20
+
+    func settled(at now: Date = Date()) -> Bool { now.timeIntervalSince(changed) >= Self.grace }
+
+    /// Nil until the file is whole and names a video that exists, or a problem.
+    static func read(_ file: URL) -> EditResult? {
+        guard let data = try? Data(contentsOf: file),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        func modified(_ path: String) -> Date? {
+            (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+        }
+        let video = (json["video"] as? String).flatMap { modified($0) == nil ? nil : $0 }
+        let problem = json["problem"] as? String
+        guard video != nil || problem != nil else { return nil }
+        let changed = [modified(file.path), video.flatMap(modified)].compactMap { $0 }.max() ?? Date()
+        return EditResult(video: video, project: json["project"] as? String, summary: json["summary"] as? String,
+                          problem: problem, changed: changed)
     }
 }
 
@@ -363,6 +399,8 @@ struct EditPrompt {
         {"video": "<absolute path of the finished video>", "project": "<absolute path of the project folder>", \
         "summary": "<what you did, what you chose, what you could not check, in a few short sentences>"}
         If you cannot finish, write {"problem": "<why, in one sentence>"} there instead.
+        Write it as soon as your checks of the delivered video are done. Then end your turn: start no \
+        more renders, background jobs or wake-ups. Clapless stops you once the result is there.
         """)
         return lines.joined(separator: "\n")
     }

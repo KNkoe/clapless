@@ -703,6 +703,9 @@ struct EditorView: View {
                     smallButton("Full log") {
                         NSWorkspace.shared.open(editor.editFolder.appendingPathComponent("runs/\(run.id)/log.jsonl"))
                     }
+                    if let notes = run.notes, run.state != .done, run.state != .running {
+                        smallButton("Use notes again") { editor.session.notes = notes; tab = .edit }
+                    }
                 }
                 .padding(.horizontal, 14).padding(.top, 4)
             }

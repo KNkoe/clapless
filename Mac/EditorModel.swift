@@ -80,6 +80,20 @@ final class EditorModel: ObservableObject {
         folder = mac.takeFolder(take)
         session = EditSession.load(folder.appendingPathComponent("edit/session.json"))
         if session.styleID == nil { session.styleID = StyleStore.shared.defaultID }
+        // A run marked stopped that had in fact delivered its video: it counts.
+        for index in session.runs.indices where session.runs[index].state == .stopped {
+            let run = session.runs[index]
+            guard let result = EditResult.read(folder.appendingPathComponent("edit/runs/\(run.id)/result.json")),
+                  let video = result.video else { continue }
+            session.runs[index].state = .done
+            session.runs[index].video = video
+            session.runs[index].project = result.project ?? run.project
+            session.runs[index].summary = result.summary ?? run.summary
+            session.runs[index].problem = nil
+            session.project = session.runs[index].project ?? session.project
+            // Its notes had been put back into the field; they are used now.
+            if session.notes.trimmingCharacters(in: .whitespacesAndNewlines) == run.notes { session.notes = "" }
+        }
         // Notes from before runs kept them: if the last run's prompt already carried them, they were used.
         if let last = session.runs.indices.last, session.runs[last].notes == nil {
             let notes = session.notes.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -395,7 +409,11 @@ final class EditorModel: ObservableObject {
             if stopped != paused { paused = stopped }
         }
         let exit = runFolder(id).appendingPathComponent("exit")
-        if FileManager.default.fileExists(atPath: exit.path) {
+        if let result = EditResult.read(runFolder(id).appendingPathComponent("result.json")), result.settled() {
+            // Delivered. Some agents carry on (waiting for jobs, waking themselves): stop it here.
+            if !FileManager.default.fileExists(atPath: exit.path), let pid = pid(of: id) { AgentProcess.stop(pid) }
+            finish(id, stopped: false)
+        } else if FileManager.default.fileExists(atPath: exit.path) {
             finish(id, stopped: false)
         } else if let pid = pid(of: id), kill(pid, 0) != 0, errno == ESRCH {
             // Gone without saying how it ended: the Mac restarted, or it was killed.
@@ -454,29 +472,25 @@ final class EditorModel: ObservableObject {
         run.finished = Date()
         let code = (try? String(contentsOf: folder.appendingPathComponent("exit"), encoding: .utf8))
             .flatMap { Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-        let result = (try? Data(contentsOf: folder.appendingPathComponent("result.json")))
-            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
-        run.summary = result["summary"] as? String
-        run.project = (result["project"] as? String) ?? projectMadeFromTake()
-        var video = (result["video"] as? String).flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
+        let result = EditResult.read(folder.appendingPathComponent("result.json"))
+        run.summary = result?.summary
+        run.project = result?.project ?? projectMadeFromTake()
+        var video = result?.video
         if video == nil, !stopped, let project = run.project { video = newestRender(in: project, since: run.started) }
-        if stopped {
-            run.state = .stopped
+        run.state = .ended(video: video, stopped: stopped)
+        run.video = video
+        if run.state == .stopped {
             run.problem = "Stopped."
-        } else if let video {
-            run.state = .done
-            run.video = video
-        } else {
-            run.state = .failed
-            run.problem = (result["problem"] as? String)
+        } else if run.state == .failed {
+            run.problem = result?.problem
                 ?? lastError(folder)
                 ?? (code == nil ? "The agent stopped without saying why." : "The agent finished without delivering a video (exit \(code!)).")
         }
         session.runs[index] = run
-        // Comments and notes a run did not act on go back to waiting for the next one.
+        // Comments a run did not act on go back to waiting for the next one. The notes field stays
+        // empty for a follow-up; History can bring a run's notes back.
         if run.state != .done {
             for i in session.comments.indices where session.comments[i].sentIn == id { session.comments[i].sentIn = nil }
-            if let notes = run.notes, session.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { session.notes = notes }
         }
         activity = nil
         paused = false
@@ -562,11 +576,7 @@ enum AgentProcess {
         return found.contains { $0.kp_eproc.e_ppid == pid && Int32($0.kp_proc.p_stat) == SSTOP }
     }
 
-    static func stop(_ pid: pid_t) {
-        killpg(pid, SIGCONT)   // a paused agent cannot act on SIGTERM until it runs again
-        killpg(pid, SIGTERM)
-        DispatchQueue.global().asyncAfter(deadline: .now() + 5) { killpg(pid, SIGKILL) }
-    }
+    static func stop(_ pid: pid_t) { ProcessTree.stop(pid) }
 }
 
 /// "Your video is ready", even when Clapless is in the background.

@@ -71,7 +71,8 @@ not stop to ask permission for each command), in `~/Movies/Reels`. It never stop
 what it would have asked goes in its summary. It carries on if you close the window or quit
 Clapless, and you are notified when the video is ready. A take still arriving or still being lined
 up waits, then starts by itself. After a video is ready, **Revise** sends your new comments and
-notes to the same project as a new version. Each run's prompt, log and result are in
+notes to the same project as a new version. A run ends as soon as its result is written: Clapless stops the agent
+then, even if it would carry on. Each run's prompt, log and result are in
 `<take>/edit/runs/<n>/`.
 
 ## Framing guide
