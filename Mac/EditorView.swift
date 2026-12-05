@@ -585,6 +585,10 @@ struct EditorView: View {
         }
     }
 
+    private func modelName(_ id: String) -> String {
+        (AgentModel.claude + AgentHarness.allCases.flatMap { catalog.models(for: $0) }).first { $0.id == id }?.name ?? id
+    }
+
     private func videoName(_ path: String) -> String {
         (editor.sourceVideos + editor.finishedVideos).first { $0.path == path }?.name ?? (path as NSString).lastPathComponent
     }
@@ -604,7 +608,7 @@ struct EditorView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Caption(text: editor.paused ? "Paused" : "Editing · \(timecode(context.date.timeIntervalSince(run.started)))",
                                 colour: editor.paused ? Brand.amber : Brand.bone)
-                        Text(AgentHarness(rawValue: run.harness).map { "\($0.name) · \(run.model)" } ?? run.model)
+                        Text(AgentHarness(rawValue: run.harness).map { "\($0.name) · \(modelName(run.model))" } ?? run.model)
                             .font(Brand.font(11, 500)).foregroundStyle(Brand.grey)
                     }
                     Spacer(minLength: 0)
@@ -670,7 +674,7 @@ struct EditorView: View {
                         .font(Brand.digits(10.5, 500)).foregroundStyle(Brand.grey)
                 }
                 .padding(.horizontal, 14).padding(.top, 16)
-                Text("\(run.style) · \(AgentHarness(rawValue: run.harness)?.name ?? run.harness) · \(run.model)")
+                Text("\(run.style) · \(AgentHarness(rawValue: run.harness)?.name ?? run.harness) · \(modelName(run.model))")
                     .font(Brand.font(11, 500)).foregroundStyle(Brand.grey)
                     .padding(.horizontal, 14)
                 if let notes = run.notes {

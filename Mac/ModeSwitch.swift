@@ -35,7 +35,7 @@ struct ModeSwitch: View {
             Caption(text: title, size: 9.5 * scale, colour: on ? Brand.ink : Brand.bone)
                 .padding(.horizontal, 12 * scale)
                 .frame(maxHeight: .infinity)
-                .background(on ? Brand.bone : Color.clear)
+                .background(Rectangle().fill(on ? Brand.bone : Color.clear))
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressStyle())

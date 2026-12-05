@@ -80,6 +80,15 @@ final class EditorModel: ObservableObject {
         folder = mac.takeFolder(take)
         session = EditSession.load(folder.appendingPathComponent("edit/session.json"))
         if session.styleID == nil { session.styleID = StyleStore.shared.defaultID }
+        // Notes from before runs kept them: if the last run's prompt already carried them, they were used.
+        if let last = session.runs.indices.last, session.runs[last].notes == nil {
+            let notes = session.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+            let prompt = (try? String(contentsOf: folder.appendingPathComponent("edit/runs/\(session.runs[last].id)/prompt.txt"), encoding: .utf8)) ?? ""
+            if !notes.isEmpty, prompt.contains(notes) {
+                session.runs[last].notes = notes
+                session.notes = ""
+            }
+        }
         if session.harness == nil {
             session.harness = UserDefaults.standard.string(forKey: "editor.harness") ?? AgentHarness.claude.rawValue
             session.model = UserDefaults.standard.string(forKey: "editor.model") ?? AgentModel.claude[0].id
@@ -99,6 +108,7 @@ final class EditorModel: ObservableObject {
             if self.session.queued, self.readiness == .ready { self.edit() }
         }
         if let run = session.running { follow(run.id) }
+        save()   // what init changed above; didSet does not run in init
     }
 
     var editFolder: URL { folder.appendingPathComponent("edit") }
