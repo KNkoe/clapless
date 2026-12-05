@@ -11,7 +11,9 @@ struct AudioInView: View {
         DeckRow(label: "Mic") {
             VStack(alignment: .leading, spacing: 6 * u) {
                 HStack(spacing: 8 * u) {
-                    picker
+                    MicMenu(mic: mic, devices: mic.devices, selectedID: mic.selectedID, selectedName: mic.selectedName,
+                            defaultName: mic.defaultName, title: title, locked: locked)
+                        .equatable()
                     StateMark(text: tag, colour: colour)
                 }
                 LevelMeter(bar: mic.bar, peak: mic.peak, live: mic.state != .notConnected)
@@ -20,39 +22,6 @@ struct AudioInView: View {
             .padding(.trailing, 12 * u)
         }
         .help(note ?? "")
-    }
-
-    private var picker: some View {
-        Menu {
-            if mic.devices.isEmpty { Text("No microphones found") }
-            Toggle(mic.defaultName.map { "Mac default (\($0))" } ?? "Mac default", isOn: Binding(
-                get: { mic.selectedID == nil },
-                set: { _ in mic.select(nil) }))
-            Divider()
-            ForEach(mic.devices) { device in
-                Toggle(device.name, isOn: Binding(
-                    get: { mic.selectedID == device.id },
-                    set: { _ in mic.select(device) }))
-            }
-            if let id = mic.selectedID, !mic.devices.contains(where: { $0.id == id }) {
-                Toggle("\(mic.selectedName ?? "Your microphone") (off)", isOn: .constant(true)).disabled(true)
-            }
-        } label: {
-            HStack(spacing: 6 * u) {
-                Text(title).font(Brand.font(12 * u, 600)).lineLimit(1).truncationMode(.middle)
-                Image(systemName: "chevron.down").font(.system(size: 8 * u, weight: .bold)).foregroundStyle(Brand.grey)
-                Spacer(minLength: 0)
-            }
-            .foregroundStyle(Brand.bone)
-            .frame(maxWidth: .infinity, minHeight: 18 * u)
-            .contentShape(Rectangle())
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .disabled(locked)
-        .help("Audio In")
-        .accessibilityLabel("Audio In: \(title)")
     }
 
     private var title: String {
@@ -84,6 +53,57 @@ struct AudioInView: View {
         case .noSound: return Brand.amber
         case .notConnected: return Brand.red
         }
+    }
+}
+
+/// Its own view, so the level moving twenty times a second does not close it while it is open.
+private struct MicMenu: View, Equatable {
+    let mic: MicMonitor
+    let devices: [MicDevice]
+    let selectedID: String?
+    let selectedName: String?
+    let defaultName: String?
+    let title: String
+    let locked: Bool
+
+    @Environment(\.unit) private var u
+
+    nonisolated static func == (a: MicMenu, b: MicMenu) -> Bool {
+        a.mic === b.mic && a.devices == b.devices && a.selectedID == b.selectedID && a.selectedName == b.selectedName
+            && a.defaultName == b.defaultName && a.title == b.title && a.locked == b.locked
+    }
+
+    var body: some View {
+        Menu {
+            if devices.isEmpty { Text("No microphones found") }
+            Toggle(defaultName.map { "Mac default (\($0))" } ?? "Mac default", isOn: Binding(
+                get: { selectedID == nil },
+                set: { _ in mic.select(nil) }))
+            Divider()
+            ForEach(devices) { device in
+                Toggle(device.name, isOn: Binding(
+                    get: { selectedID == device.id },
+                    set: { _ in mic.select(device) }))
+            }
+            if let id = selectedID, !devices.contains(where: { $0.id == id }) {
+                Toggle("\(selectedName ?? "Your microphone") (off)", isOn: .constant(true)).disabled(true)
+            }
+        } label: {
+            HStack(spacing: 6 * u) {
+                Text(title).font(Brand.font(12 * u, 600)).lineLimit(1).truncationMode(.middle)
+                Image(systemName: "chevron.down").font(.system(size: 8 * u, weight: .bold)).foregroundStyle(Brand.grey)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(Brand.bone)
+            .frame(maxWidth: .infinity, minHeight: 18 * u)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .disabled(locked)
+        .help("Audio In")
+        .accessibilityLabel("Audio In: \(title)")
     }
 }
 

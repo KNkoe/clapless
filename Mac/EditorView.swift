@@ -70,7 +70,9 @@ struct EditorView: View {
             player.load(path)
         }
         .onChange(of: player.playing) { _, playing in if !playing { focus = false } }
-        .sheet(isPresented: $addingStyle) { StyleSheet(skills: catalog.skills) { style in editor.session.styleID = style.id } }
+        .sheet(isPresented: $addingStyle) {
+            StyleSheet(skills: catalog.skills) { style in editor.session.styleID = style.id }.equatable()
+        }
         .navigationTitle("Editor · \(editor.take)")
     }
 
@@ -318,22 +320,7 @@ struct EditorView: View {
                     ForEach(editor.finishedVideos) { video in tab(video) }
                 }
                 Spacer()
-                if let shown = editor.shown {
-                    Menu {
-                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: shown)]) }
-                        Button("Open in QuickTime Player") {
-                            NSWorkspace.shared.open([URL(fileURLWithPath: shown)],
-                                                    withApplicationAt: URL(fileURLWithPath: "/System/Applications/QuickTime Player.app"),
-                                                    configuration: .init())
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis").font(.system(size: 12, weight: .semibold)).foregroundStyle(Brand.bone)
-                            .frame(width: 28, height: 24).contentShape(Rectangle())
-                    }
-                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
-                    .help("More for this video")
-                    .accessibilityLabel("More")
-                }
+                if let shown = editor.shown { VideoMenu(path: shown).equatable() }
             }
             .padding(.horizontal, 14).frame(height: 40)
             Rule()
@@ -433,7 +420,11 @@ struct EditorView: View {
     /// Only what the next edit needs.
     @ViewBuilder private var editPanel: some View {
         if let run = editor.session.running { statusCard(run) }
-        settingsMenu.padding(.horizontal, 14).padding(.top, 14)
+        SettingsMenu(editor: editor, styleID: editor.session.styleID, harness: editor.harness,
+                     modelID: editor.session.model, locked: editor.session.running != nil,
+                     addStyle: { addingStyle = true })
+            .equatable()
+            .padding(.horizontal, 14).padding(.top, 14)
         if let missing = agentProblem {
             Text(missing).font(Brand.font(11, 500)).foregroundStyle(Brand.amber)
                 .padding(.horizontal, 14).padding(.top, 6)
@@ -457,66 +448,6 @@ struct EditorView: View {
         if !editor.session.open.isEmpty { commentList }
     }
 
-    /// Style, agent and model, behind one control: the defaults are what most edits want.
-    private var settingsMenu: some View {
-        let style = styles.style(editor.session.styleID)
-        let models = catalog.models(for: editor.harness)
-        let cloud = models.filter { !$0.local }
-        let local = models.filter(\.local)
-        return Menu {
-            Menu("Style: \(style.name)") {
-                ForEach(styles.styles) { item in
-                    Button(item.id == style.id ? "✓ \(item.name)" : item.name) { editor.session.styleID = item.id }
-                }
-                Divider()
-                Button("Add a style…") { addingStyle = true }
-                if style.id != styles.defaultID {
-                    Button("Make \(style.name) the default") { styles.makeDefault(style) }
-                    Button("Remove \(style.name)") {
-                        styles.remove(style)
-                        editor.session.styleID = styles.defaultID
-                    }
-                }
-            }
-            Menu("Agent: \(editor.harness.name)") {
-                ForEach(AgentHarness.allCases) { harness in
-                    Button(catalog.found[harness] == nil ? "\(harness.name) (not installed)"
-                           : harness == editor.harness ? "✓ \(harness.name)" : harness.name) {
-                        editor.choose(harness: harness, model: nil)
-                    }
-                    .disabled(catalog.found[harness] == nil)
-                }
-                Divider()
-                Button("Look again") { catalog.refresh() }
-            }
-            Menu("Model: \(editor.model?.name ?? "none")") {
-                if editor.harness == .opencode {
-                    ForEach(Dictionary(grouping: cloud, by: { String($0.id.split(separator: "/").first ?? "") })
-                        .sorted(by: { $0.key < $1.key }), id: \.key) { provider, list in
-                        Menu(provider) { ForEach(list) { model in modelButton(model) } }
-                    }
-                } else {
-                    ForEach(cloud) { model in modelButton(model) }
-                }
-                if editor.harness != .claude {
-                    Section("On this Mac") {
-                        if local.isEmpty {
-                            Text(catalog.localModels.isEmpty ? "No local models (none in Ollama)" : "None set up for \(editor.harness.name)")
-                        }
-                        ForEach(local) { model in modelButton(model) }
-                    }
-                }
-            }
-        } label: {
-            box(style.name, detail: (editor.model?.name ?? "Choose a model") + (editor.model?.local == true ? " · local" : ""))
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .disabled(editor.session.running != nil)
-        .help("Style, agent and model")
-    }
-
     /// Every edit, newest first, with what it said and where its files are.
     @ViewBuilder private var history: some View {
         if editor.session.runs.isEmpty {
@@ -527,12 +458,6 @@ struct EditorView: View {
         if !sent.isEmpty {
             section("Sent comments")
             ForEach(sent.sorted { ($0.video, $0.start) < ($1.video, $1.start) }) { comment in commentRow(comment) }
-        }
-    }
-
-    private func modelButton(_ model: AgentModel) -> some View {
-        Button(model.id == editor.session.model ? "✓ \(model.name)" : model.name) {
-            editor.choose(harness: editor.harness, model: model)
         }
     }
 
@@ -839,18 +764,6 @@ struct EditorView: View {
         Text(text).font(Brand.font(12, 500)).foregroundStyle(Brand.grey).padding(.horizontal, 14)
     }
 
-    private func box(_ title: String, detail: String?) -> some View {
-        HStack(spacing: 6) {
-            Text(title).font(Brand.font(12.5, 600)).foregroundStyle(Brand.bone).lineLimit(1)
-            if let detail { Text(detail).font(Brand.font(11, 500)).foregroundStyle(Brand.grey).lineLimit(1) }
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Brand.grey)
-        }
-        .padding(.horizontal, 10).frame(height: 30)
-        .overlay(Rectangle().strokeBorder(Brand.rule, lineWidth: 1))
-        .contentShape(Rectangle())
-    }
-
     private func smallButton(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Caption(text: title, colour: Brand.bone)
@@ -862,14 +775,138 @@ struct EditorView: View {
     }
 }
 
+// A menu closes if its view is rebuilt while it is open, and the editor redraws many times a second:
+// the Mac model ticks, the player moves, an agent writes. So each menu is its own view, compared by
+// what it shows and rebuilt only when that changes.
+
+/// Style, agent and model, behind one control: the defaults are what most edits want.
+private struct SettingsMenu: View, Equatable {
+    let editor: EditorModel
+    let styleID: String?
+    let harness: AgentHarness
+    let modelID: String?
+    let locked: Bool
+    let addStyle: () -> Void
+    @ObservedObject private var catalog = AgentCatalog.shared
+    @ObservedObject private var styles = StyleStore.shared
+
+    nonisolated static func == (a: SettingsMenu, b: SettingsMenu) -> Bool {
+        a.editor === b.editor && a.styleID == b.styleID && a.harness == b.harness
+            && a.modelID == b.modelID && a.locked == b.locked
+    }
+
+    var body: some View {
+        let style = styles.style(editor.session.styleID)
+        let models = catalog.models(for: editor.harness)
+        let cloud = models.filter { !$0.local }
+        let local = models.filter(\.local)
+        return Menu {
+            Menu("Style: \(style.name)") {
+                ForEach(styles.styles) { item in
+                    Button(item.id == style.id ? "✓ \(item.name)" : item.name) { editor.session.styleID = item.id }
+                }
+                Divider()
+                Button("Add a style…", action: addStyle)
+                if style.id != styles.defaultID {
+                    Button("Make \(style.name) the default") { styles.makeDefault(style) }
+                    Button("Remove \(style.name)") {
+                        styles.remove(style)
+                        editor.session.styleID = styles.defaultID
+                    }
+                }
+            }
+            Menu("Agent: \(editor.harness.name)") {
+                ForEach(AgentHarness.allCases) { harness in
+                    Button(catalog.found[harness] == nil ? "\(harness.name) (not installed)"
+                           : harness == editor.harness ? "✓ \(harness.name)" : harness.name) {
+                        editor.choose(harness: harness, model: nil)
+                    }
+                    .disabled(catalog.found[harness] == nil)
+                }
+                Divider()
+                Button("Look again") { catalog.refresh() }
+            }
+            Menu("Model: \(editor.model?.name ?? "none")") {
+                if editor.harness == .opencode {
+                    ForEach(Dictionary(grouping: cloud, by: { String($0.id.split(separator: "/").first ?? "") })
+                        .sorted(by: { $0.key < $1.key }), id: \.key) { provider, list in
+                        Menu(provider) { ForEach(list) { model in modelButton(model) } }
+                    }
+                } else {
+                    ForEach(cloud) { model in modelButton(model) }
+                }
+                if editor.harness != .claude {
+                    Section("On this Mac") {
+                        if local.isEmpty {
+                            Text(catalog.localModels.isEmpty ? "No local models (none in Ollama)" : "None set up for \(editor.harness.name)")
+                        }
+                        ForEach(local) { model in modelButton(model) }
+                    }
+                }
+            }
+        } label: {
+            box(style.name, detail: (editor.model?.name ?? "Choose a model") + (editor.model?.local == true ? " · local" : ""))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .disabled(locked)
+        .help("Style, agent and model")
+    }
+
+    private func modelButton(_ model: AgentModel) -> some View {
+        Button(model.id == editor.session.model ? "✓ \(model.name)" : model.name) {
+            editor.choose(harness: editor.harness, model: model)
+        }
+    }
+
+    private func box(_ title: String, detail: String?) -> some View {
+        HStack(spacing: 6) {
+            Text(title).font(Brand.font(12.5, 600)).foregroundStyle(Brand.bone).lineLimit(1)
+            if let detail { Text(detail).font(Brand.font(11, 500)).foregroundStyle(Brand.grey).lineLimit(1) }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Brand.grey)
+        }
+        .padding(.horizontal, 10).frame(height: 30)
+        .overlay(Rectangle().strokeBorder(Brand.rule, lineWidth: 1))
+        .contentShape(Rectangle())
+    }
+}
+
+/// What else can be done with the video on show.
+private struct VideoMenu: View, Equatable {
+    let path: String
+
+    nonisolated static func == (a: VideoMenu, b: VideoMenu) -> Bool { a.path == b.path }
+
+    var body: some View {
+        Menu {
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
+            Button("Open in QuickTime Player") {
+                NSWorkspace.shared.open([URL(fileURLWithPath: path)],
+                                        withApplicationAt: URL(fileURLWithPath: "/System/Applications/QuickTime Player.app"),
+                                        configuration: .init())
+            }
+        } label: {
+            Image(systemName: "ellipsis").font(.system(size: 12, weight: .semibold)).foregroundStyle(Brand.bone)
+                .frame(width: 28, height: 24).contentShape(Rectangle())
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+        .help("More for this video")
+        .accessibilityLabel("More")
+    }
+}
+
 /// Adds a style: a name, the skill that edits in it, and anything to add to that skill.
-private struct StyleSheet: View {
+private struct StyleSheet: View, Equatable {
     let skills: [String]
     let chosen: (EditStyle) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var skill = ""
     @State private var instructions = ""
+
+    nonisolated static func == (a: StyleSheet, b: StyleSheet) -> Bool { a.skills == b.skills }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
