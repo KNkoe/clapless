@@ -67,13 +67,14 @@ struct MainView: View {
                     Image(systemName: floating ? "pin.fill" : "pin")
                         .font(.system(size: 11 * u, weight: .semibold))
                         .foregroundStyle(floating ? Brand.bone : Brand.grey)
-                        .frame(width: 34 * u, height: 32 * u)
+                        .frame(width: 30 * u, height: 32 * u)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PressStyle())
                 .help(floating ? "Stays above other windows" : "Keep above other windows")
                 .accessibilityLabel("Keep above other windows")
                 .accessibilityAddTraits(floating ? .isSelected : [])
+                RecorderSettings(guide: guide, guidesOn: guide.enabled, u: u).equatable()
             }
         }
     }
@@ -129,7 +130,6 @@ struct MainView: View {
             VStack(alignment: .trailing, spacing: 8 * u) {
                 lensTag(u)
                 torchTag(u)
-                guideTag(u)
             }
             .padding(18 * u)
         }
@@ -251,29 +251,6 @@ struct MainView: View {
             .overlay(Rectangle().strokeBorder(Brand.rule, lineWidth: 1))
             .buttonStyle(PressStyle())
             .disabled(model.phase != .idle)
-        }
-    }
-
-    /// The grid, the target and the position tips, on or off.
-    @ViewBuilder private func guideTag(_ u: CGFloat) -> some View {
-        if !recording {
-            let on = guide.enabled
-            Button { guide.toggle() } label: {
-                HStack(spacing: 7 * u) {
-                    Image(systemName: "grid").font(.system(size: 10 * u, weight: .semibold))
-                    Caption(text: on ? "Guide" : "Guide Off", size: 10.5 * u, colour: on ? Brand.ink : Brand.bone)
-                }
-                .foregroundStyle(on ? Brand.ink : Brand.bone)
-                .padding(.horizontal, 9 * u)
-                .frame(height: 26 * u)
-                .background(on ? Brand.bone : Brand.ink.opacity(0.72))
-                .overlay(Rectangle().strokeBorder(Brand.rule, lineWidth: 1))
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(PressStyle())
-            .help(on ? "Hide the position guide (⌘G)" : "Show the position guide (⌘G)")
-            .accessibilityLabel("Position guide")
-            .accessibilityValue(on ? "On" : "Off")
         }
     }
 
@@ -445,6 +422,38 @@ struct MainView: View {
 
     private func room(_ minutes: Int) -> String {
         minutes >= 60 ? "\(minutes / 60) h \(minutes % 60) m" : "\(minutes) m"
+    }
+}
+
+/// The gear at the top. Its own view, so the window's redraws do not close it while it is open.
+private struct RecorderSettings: View, Equatable {
+    let guide: PositionGuide
+    let guidesOn: Bool
+    let u: CGFloat
+
+    nonisolated static func == (a: RecorderSettings, b: RecorderSettings) -> Bool {
+        a.guide === b.guide && a.guidesOn == b.guidesOn && a.u == b.u
+    }
+
+    var body: some View {
+        Menu {
+            // The grid, the target and the position tips.
+            Toggle("Framing guides", isOn: Binding(
+                get: { guidesOn },
+                set: { on in if on != guide.enabled { guide.toggle() } }))
+        } label: {
+            Image(systemName: "gearshape")
+                .font(.system(size: 11 * u, weight: .semibold))
+                .foregroundStyle(Brand.grey)
+                .frame(width: 34 * u, height: 32 * u)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Settings (⌘G shows or hides the guides)")
+        .accessibilityLabel("Settings")
     }
 }
 

@@ -83,7 +83,8 @@ anywhere and no picture is kept), the iPhone says how it is held, and one tip at
 what to fix: straighten or aim the phone, move closer or back, move left or right, raise or lower
 the phone. **Position good** means you are there.
 
-- **Guide** on the picture, or ⌘G, turns the lines and tips on and off.
+- The guides are on to begin with. **Framing guides** under the gear at the top, or ⌘G, turns the
+  lines and tips on and off, and the choice is remembered.
 - The **Default** position is face in the middle with your eyes about a third from the top. Set up
   a shot you like and press **Save position** to keep your own; **Default | Mine** switches.
 - The guide goes while a take is recording and is never in your files. It never stops a take.

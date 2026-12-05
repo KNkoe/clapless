@@ -29,7 +29,7 @@ struct ClaplessMacApp: App {
                 Button("Pause or Resume Recording") { delegate.model.toggleRecordingPause() }
                     .keyboardShortcut("p", modifiers: [.command, .shift])
                 Button("Switch iPhone Camera") { delegate.model.switchLens() }
-                Button("Show or Hide Position Guide") { delegate.model.guide.toggle() }
+                Button("Show or Hide Framing Guides") { delegate.model.guide.toggle() }
                     .keyboardShortcut("g", modifiers: .command)
                 Divider()
                 Button("Show or Hide Teleprompter") { delegate.prompter.toggle() }
