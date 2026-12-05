@@ -43,6 +43,20 @@ next time it connects if it is away.
 Record only people who have agreed to it, and check what is on your screen before you share
 a take.
 
+## Framing guide
+
+Over the live picture, the Mac window draws rule of thirds lines, an eye line and a faint head
+outline showing where your face should be. The Mac finds your face in the preview (nothing is sent
+anywhere and no picture is kept), the iPhone says how it is held, and one tip at a time tells you
+what to fix: straighten or aim the phone, move closer or back, move left or right, raise or lower
+the phone. **Position good** means you are there.
+
+- **Guide** on the picture, or ⌘G, turns the lines and tips on and off.
+- The **Default** position is face in the middle with your eyes about a third from the top. Set up
+  a shot you like and press **Save position** to keep your own; **Default | Mine** switches.
+- The guide goes while a take is recording and is never in your files. It never stops a take.
+- Tilt tips need the iPhone app from the same version; an older one still gets the face tips.
+
 ## Teleprompter
 
 The lines button at the top of the Mac window (or ⌘T) opens a floating script window. It stays on
@@ -150,7 +164,7 @@ app once per session and leave it on screen.
 ## Tests
 
 `swift test` covers pairing, the encrypted link, segments, checksums, the camera, microphone
-and screen files, the pre-take warnings and the teleprompter's script reading and speed, using
+and screen files, the pre-take warnings, the framing guide's rules and the teleprompter's script reading and speed, using
 made-up pictures, sound and text.
 
 ## Contributing

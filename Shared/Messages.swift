@@ -122,6 +122,7 @@ struct PhoneStatus: Codable, Equatable {
 
     var pauseSupported: Bool? = nil
     var paused: Bool? = nil
+    var tiltSupported: Bool? = nil   // nil from an iPhone app that cannot say how it is held
 
     var minutesLeft: Double { bytesPerSecond > 0 ? Double(freeBytes) / Double(bytesPerSecond) / 60 : 0 }
 }
@@ -154,6 +155,7 @@ enum PhoneMessage: Codable, Equatable {
     case refused(String)
     case level(Double)                  // peak of the phone's scratch sound in dB, a few times a second
     case exposure(iso: Double, shutterSeconds: Double)   // what the camera is using, several times a second
+    case tilt(roll: Double, pitch: Double)   // how the phone is held, in degrees (see `Tilt`)
 }
 
 /// Header of a piece of a file on the bulk link.

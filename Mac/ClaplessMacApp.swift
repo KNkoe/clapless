@@ -7,7 +7,8 @@ struct ClaplessMacApp: App {
 
     var body: some Scene {
         Window("Clapless", id: "studio") {
-            MainView(model: delegate.model, mic: delegate.model.mic, prompter: delegate.prompter)
+            MainView(model: delegate.model, mic: delegate.model.mic, prompter: delegate.prompter,
+                     guide: delegate.model.guide)
                 .preferredColorScheme(.dark)
         }
         .windowStyle(.hiddenTitleBar)
@@ -27,6 +28,8 @@ struct ClaplessMacApp: App {
                 Button("Pause or Resume Recording") { delegate.model.toggleRecordingPause() }
                     .keyboardShortcut("p", modifiers: [.command, .shift])
                 Button("Switch iPhone Camera") { delegate.model.switchLens() }
+                Button("Show or Hide Position Guide") { delegate.model.guide.toggle() }
+                    .keyboardShortcut("g", modifiers: .command)
                 Divider()
                 Button("Show or Hide Teleprompter") { delegate.prompter.toggle() }
                     .keyboardShortcut("t", modifiers: .command)

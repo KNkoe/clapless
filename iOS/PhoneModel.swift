@@ -47,6 +47,7 @@ final class PhoneModel: ObservableObject {
     var isPaused: Bool { state == .recording && pauseTimeline.isPaused(at: HostClock.now) }
     private var timer: Timer?
     private var load = LoadMeter()
+    private let tiltSensor = TiltSensor()
     private var observers: [NSObjectProtocol] = []
     private var active = false
     private var background = UIBackgroundTaskIdentifier.invalid
@@ -85,6 +86,11 @@ final class PhoneModel: ObservableObject {
         link.onPairing = { [weak self] phase in MainActor.assumeIsolated { self?.pairingChanged(phase) } }
         camera.onPreview = { [link] jpeg, captured in link.sendPreview(jpeg, captured: captured) }
         camera.onExposure = { [link] iso, seconds in link.send(.exposure(iso: iso, shutterSeconds: seconds)) }
+        tiltSensor.onGravity = { [weak self] x, y, z in
+            guard let self else { return }
+            let tilt = Tilt(gravityX: x, gravityY: y, gravityZ: z, lens: self.lens)
+            self.link.send(.tilt(roll: tilt.roll, pitch: tilt.pitch))
+        }
         camera.onLensWiped = { [weak self] in Task { @MainActor in self?.lensCleared() } }
         camera.onLevel = { [link] db in link.send(.level(db)) }
         camera.onRecordingFailed = { [weak self] why in
@@ -203,6 +209,7 @@ final class PhoneModel: ObservableObject {
         closing = true
         timer?.invalidate()
         timer = nil
+        tiltSensor.set(running: false)
         torchWanted = .off
         camera.stop()
         link.stop()
@@ -259,6 +266,7 @@ final class PhoneModel: ObservableObject {
         UIApplication.shared.isIdleTimerDisabled = false
         timer?.invalidate()
         timer = nil
+        tiltSensor.set(running: false)
         let leave = { [weak self] in
             guard let self else { return }
             self.link.stop()
@@ -529,6 +537,12 @@ final class PhoneModel: ObservableObject {
     private func updatePreviewRate() {
         // Every second frame between takes and every fourth during one.
         camera.previewFPS = macName == nil || resting ? 0 : 8
+        updateTilt()
+    }
+
+    /// The motion sensor is only worth running while someone is framing the shot on the Mac.
+    private func updateTilt() {
+        tiltSensor.set(running: active && macName != nil && !resting && state == .ready)
     }
 
     /// Asking iOS for the free space is slow work, so between takes of it the last answer will do.
@@ -555,6 +569,7 @@ final class PhoneModel: ObservableObject {
         @unknown default: heat = .serious
         }
         saveEnergy()
+        updateTilt()
         let free = recentFreeBytes()
         let battery = Double(device.batteryLevel)
         let charging = device.batteryState == .charging || device.batteryState == .full
@@ -577,7 +592,8 @@ final class PhoneModel: ObservableObject {
             iso: camera.exposure?.iso, shutterSeconds: camera.exposure?.seconds, lensWiped: lensWiped,
             screenMirrored: screenMirrored, fileMirrored: camera.fileMirrored,
             processor: load.wholePhone(), appProcessor: load.thisApp(), cameraStrain: camera.strain,
-            cameraFPS: camera.framesPerSecond, torch: torch, pauseSupported: true, paused: isPaused)
+            cameraFPS: camera.framesPerSecond, torch: torch, pauseSupported: true, paused: isPaused,
+            tiltSupported: tiltSensor.available)
         warnings = status.warnings
         link.send(.status(status))
     }
