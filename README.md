@@ -43,9 +43,85 @@ next time it connects if it is away.
 Record only people who have agreed to it, and check what is on your screen before you share
 a take.
 
+## Teleprompter
+
+The lines button at the top of the Mac window (or ⌘T) opens a floating script window. It stays on
+top as you move between desktops and full-screen apps, and clicking it does not bring Clapless
+forward or take the keyboard from the app you are showing. Drag it by the text or the top strip, and
+resize it from its edges; it remembers where it was.
+
+- **Scripts:** **Open** a `.md` or `.txt` file (it starts in `~/Movies/Scripts` if that exists) or
+  **Paste** text. The last one comes back next time, and a file is read again when it changes.
+  Open is off during a take, because the file window would be recorded.
+- **What is shown:** if lines start with `SAY:`, only the spoken text: each `SAY:` line and what
+  follows it, up to the next `SHOW:`, `VIEW:`, `LINK:` or heading. Otherwise the whole text, with
+  Markdown symbols removed. A `## Cue card` section adds a switch between script and cue card.
+- **Scrolling:** play and pause, back to top, speed in words a minute (140 to begin with) and text
+  size. Scroll by hand at any time and play carries on from there.
+- **Keys,** from any app, while the teleprompter is open: ⌃⇧⌘P play or pause, ⌃⇧⌘[ slower,
+  ⌃⇧⌘] faster, ⌃⇧⌘T back to top. Point at a button to see its key. They need no Accessibility
+  permission.
+- **Staying put:** keeping the window still while desktops are swiped uses window-server calls that
+  Apple does not document (`Mac/HoldStill.swift`). It then also covers menus, Spotlight and
+  notifications that open where it sits. Without those calls it is still on every space and under
+  those, but it vanishes while two full-screen spaces slide past.
+
+Clapless leaves all of its own windows, this one included, out of its screen recordings. It also
+asks macOS to keep the window out of other captures. On macOS 27.2 the system's screenshots and
+screen recording, and a ScreenCaptureKit screenshot that excluded nothing, did not show it. Do not
+count on that: other recorders and other macOS versions may.
+
+## Teleprompter audio mode
+
+Open the single teleprompter with ⌘T. In its gear menu, turn **Audio** on for
+spoken cues or off for ordinary scrolling text. Both use the same current script,
+saved library, window and font size. Previous audio drafts and saved scripts
+are migrated into the library; existing loaded visual scripts stay loaded.
+
+- Open a .md or .txt file, paste from the clipboard, or use the pencil editor.
+  Save a named script to the library. Audio splits the selected script into short cues.
+- Select connected headphones as the Mac output. Native speech is rendered to PCM
+  and sent to a CoreAudio queue explicitly bound to the headset. Speakers and
+  unknown output devices are refused. Soundcore R50i is recognized by model name.
+- In the gear menu choose manual or auto mode, voice, speech speed and response pause.
+  Manual mode waits for Next; auto mode uses cue length to pace the response.
+- Enable **Start with recording** to opt into automatic cue playback for a take.
+  Missing script or headphone output blocks that automatic start. Audio off never
+  requires headphones. Switching modes pauses playback. The first cue plays when
+  the iPhone confirms recording; stopping the take stops speech.
+- Resize the same window by dragging its edges, and use the text-size buttons.
+  Headphone route changes or sleep pause speech. Reconnect and press Play to resume.
+
+The screen recorder does not capture system audio, and the speech is not digitally mixed into
+the microphone or camera tracks. Acoustic bleed is still possible with loud or open headphones:
+use a sealed earbud at low volume. A hardware-specific playback and isolation check is required
+before relying on it for a take. Calls that do not disrupt the audio route or recording cannot
+be universally detected by macOS; use Pause for those.
+
+### Manual audio prompt checks
+
+1. Build and open the Mac app with `scripts/mac.sh` (stop any active take first). Connect
+   headphones to the Mac, select them as output, open ⇧⌘T, paste two short sentences and one
+   long sentence, split, edit, save and reopen the app. Check draft and named script persistence.
+2. Preview in Manual mode. Check that speech ends before **Your turn**, Next advances,
+   Previous and Repeat replay the correct cue, and Pause stops output. Check that a different
+   installed voice and speed change playback.
+3. Switch to Auto. Compare a two-word cue with a longer cue; increase the pause multiplier.
+   Check that the next cue waits for the response window and the final cue finishes.
+4. With no headphones selected, enable audio prompting in the recording chooser. Confirm a
+   visible warning, that recording is blocked, and that switching prompting off restores the
+   ordinary recording flow. Check empty script, permission-denied and disconnected-phone states.
+5. With headphones connected, start a short camera and screen take with audio prompting enabled.
+   Confirm the prompt only begins after recording starts. Disconnect the headphones mid-cue
+   (and try an incoming call or sleep); ensure no sound switches to speakers and the prompt
+   pauses. Reconnect, press Play, and stop the take during a cue and during the repeat window.
+6. Listen to the saved Mac mic and iPhone camera tracks, including the moments when you were
+   silent while the cue played. Confirm no audible prompt or bleed. Inspect the screen file for
+   absence of prompt audio and the prompt panel. Repeat with each headset you intend to use.
+
 ## Command line
 
-`scripts/clapless status | start | stop | takes | mic NAME|default | lens back|front | light off|low|medium|high | disconnect | connect | speedtest [MB] | direct on|off | screen on|off|full|app NAME | apps | sync [TAKE]`
+`scripts/clapless status | start | stop | takes | mic NAME|default | lens back|front | light off|low|medium|high | disconnect | connect | speedtest [MB] | direct on|off | screen on|off|full|app NAME | apps | sync [TAKE] | prompter show|hide|play|pause|top|status|load PATH`
 
 ## Light
 
@@ -74,7 +150,8 @@ app once per session and leave it on screen.
 ## Tests
 
 `swift test` covers pairing, the encrypted link, segments, checksums, the camera, microphone
-and screen files and the pre-take warnings, using made-up pictures and sound.
+and screen files, the pre-take warnings and the teleprompter's script reading and speed, using
+made-up pictures, sound and text.
 
 ## Contributing
 
@@ -85,3 +162,23 @@ commit recordings or signing settings.
 
 The code is [MIT](LICENSE). The bundled fonts are under the SIL Open Font License; their
 licence texts sit beside them in `Resources/Fonts` and `design/earlier-fonts`.
+
+### Pause and resume a take
+
+During a recording, click Pause beside the stop button (or press ⇧⌘P).
+Resume continues the same take. The elapsed recording time excludes pauses.
+Camera, phone scratch sound, Mac mic and screen use synchronized host-clock
+boundaries and remove the paused time from their file timestamps. The preview
+remains live. An in-progress teleprompter pauses and resumes with the take.
+Both apps must support the pause protocol; if the phone fails to acknowledge
+a scheduled change, the Mac stops the take rather than silently desynchronizing.
+The status stays at recording internally while paused, with a separate paused flag.
+
+### Manage local takes
+
+Open Takes, choose Select, and check individual takes or Select all. Delete
+selected offers permanent deletion or Move to Trash, with a count and combined
+size. Explicit deletion also requests removal of the corresponding iPhone copies;
+takes still being recorded or checked cannot be selected. Folders removed
+outside Clapless disappear from the list automatically, without requesting
+deletion of the phone backup. Returning a valid take folder restores its row.

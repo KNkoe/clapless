@@ -137,6 +137,40 @@ final class RecorderTests: XCTestCase {
         }
     }
 
+    func testPausedCameraAndScratchAudioRemainSynchronized() async throws {
+        let phone = TakeDirectory(url: root.appendingPathComponent("paused-phone"))
+        let settings = CameraSettings(width: 540, height: 960, fps: 30, codec: "hevc", bitrate: 4_000_000, lens: .back,
+                                      colour: "sdr bt709", hdr: false, locked: true, shutterSeconds: 0.02, iso: 100,
+                                      focusPosition: 0.5, whiteBalanceKelvin: 5000, mainsHz: 50, note: nil)
+        let recorder = try TakeRecorder(directory: phone, takeID: "paused", camera: settings)
+        var sound = 0
+        for frame in 0..<150 {
+            try await Task.sleep(for: .milliseconds(12))
+            XCTAssertTrue(recorder.append(try picture(frame, width: 540, height: 960), isVideo: true))
+            if frame == 0 {
+                XCTAssertTrue(recorder.schedulePause(true, at: Self.startOfClock + 1))
+                XCTAssertTrue(recorder.schedulePause(false, at: Self.startOfClock + 2))
+            }
+            while Double(sound * 1024) / 48_000 - 0.05 < Double(frame + 1) / 30 {
+                XCTAssertTrue(recorder.append(try tone(sound), isVideo: false))
+                sound += 1
+            }
+        }
+        let manifest: TakeManifest = await withCheckedContinuation { done in recorder.finish(reason: nil) { done.resume(returning: $0) } }
+        XCTAssertTrue(manifest.complete, manifest.endReason ?? "")
+        XCTAssertEqual(manifest.frames + manifest.droppedFrames, 120)
+        XCTAssertEqual(manifest.seconds, 4, accuracy: 0.05)
+        let joined = root.appendingPathComponent("paused-joined.mp4")
+        try phone.join(manifest, to: joined)
+        let movie = root.appendingPathComponent("paused-camera.mov")
+        let result = try await CameraFile.make(from: joined, to: movie, audioOffset: manifest.audioStartOffset)
+        XCTAssertEqual(result.seconds, 4, accuracy: 0.15)
+        let flash = try await firstBrightPicture(movie)
+        let beep = try await firstLoudSound(movie)
+        XCTAssertEqual(flash, 2, accuracy: 0.035)
+        XCTAssertEqual(beep, flash, accuracy: 0.05)
+    }
+
     private func decoded(_ url: URL, _ type: AVMediaType, _ settings: [String: Any],
                          find: (CMSampleBuffer) -> Double?) async throws -> Double {
         let asset = AVURLAsset(url: url)

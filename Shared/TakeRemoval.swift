@@ -2,6 +2,13 @@ import Foundation
 
 /// Deleting a take, on either device.
 enum TakeRemoval {
+    static func localFolderExists(_ take: String, in root: URL) -> Bool {
+        guard isSafeTakeID(take) else { return false }
+        let folder = root.appendingPathComponent(take)
+        guard let values = try? folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else { return false }
+        return values.isDirectory == true && values.isSymbolicLink != true
+    }
+
     /// What the take's folder takes up, hidden working pieces included.
     static func size(of folder: URL) -> Int {
         let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.fileSizeKey])
@@ -39,6 +46,8 @@ struct DeletedTakes {
 
     func add(_ take: String) throws { try write(all().union([take])) }
     func remove(_ take: String) throws { try write(all().subtracting([take])) }
+
+    func replace(with names: Set<String>) throws { try write(names.filter(isSafeTakeID)) }
 
     private func write(_ names: Set<String>) throws {
         try JSONEncoder().encode(names.sorted()).write(to: file, options: .atomic)

@@ -335,6 +335,15 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         dataQueue.async { self.recorder = recorder }
     }
 
+    func schedulePause(takeID: String, paused: Bool, at time: Double, completion: @escaping (Bool) -> Void) {
+        dataQueue.async { [self] in
+            guard let recorder, recorder.current.takeID == takeID, time > HostClock.now + 0.03 else {
+                return completion(false)
+            }
+            completion(recorder.schedulePause(paused, at: time))
+        }
+    }
+
     func end(reason: String?, completion: @escaping (TakeManifest?) -> Void) {
         dataQueue.async { [self] in
             guard let finishing = recorder else { return completion(nil) }

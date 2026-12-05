@@ -28,7 +28,12 @@ enum Brand {
     }()
 
     private static func make(_ size: CGFloat, _ weight: CGFloat, evenDigits: Bool) -> Font {
-        guard let base = descriptor else { return .system(size: size) }
+        coreFont(size, weight, evenDigits: evenDigits).map { Font($0) } ?? .system(size: size)
+    }
+
+    /// The face itself, for text drawn outside SwiftUI.
+    static func coreFont(_ size: CGFloat, _ weight: CGFloat = 500, evenDigits: Bool = false) -> CTFont? {
+        guard let base = descriptor else { return nil }
         let wght = 0x7767_6874
         var attributes: [CFString: Any] = [kCTFontVariationAttribute: [wght: weight]]
         if evenDigits {
@@ -36,7 +41,7 @@ enum Brand {
                 [[kCTFontOpenTypeFeatureTag: "tnum", kCTFontOpenTypeFeatureValue: 1]]
         }
         let styled = CTFontDescriptorCreateCopyWithAttributes(base, attributes as CFDictionary)
-        return Font(CTFontCreateWithFontDescriptor(styled, size, nil))
+        return CTFontCreateWithFontDescriptor(styled, size, nil)
     }
 }
 

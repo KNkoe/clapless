@@ -5,6 +5,7 @@ import SwiftUI
 /// The last answer is already picked, so Return records straight away.
 struct RecordChooser: View {
     @ObservedObject var model: MacModel
+    @ObservedObject var audio: AudioPrompter
 
     var body: some View {
         ZStack {
@@ -69,6 +70,16 @@ struct RecordChooser: View {
 
     private var footer: some View {
         VStack(spacing: 8) {
+            if audio.enabled {
+                Toggle("Start teleprompter audio with recording", isOn: $audio.autoStart)
+                    .toggleStyle(.checkbox)
+                    .font(Brand.font(12, 600))
+                    .foregroundStyle(Brand.bone)
+            }
+            if let warning = audio.warning, warning != model.blocker {
+                Text(warning).font(Brand.font(11, 600)).foregroundStyle(Brand.amber)
+                    .multilineTextAlignment(.center)
+            }
             Text(model.blocker ?? explanation)
                 .font(Brand.font(11.5, 600))
                 .foregroundStyle(model.blocker == nil ? Brand.grey : Brand.amber)

@@ -79,7 +79,7 @@ struct CameraScreen: View {
                     .fill(recording ? Brand.ink : model.state == .ready ? Brand.green : Brand.amber)
                     .frame(width: 2.4 * w, height: 2.4 * w)
                 if recording {
-                    Text(model.state == .finishing ? "SAVING" : timecode(model.seconds))
+                    Text(model.state == .finishing ? "SAVING" : model.isPaused ? "PAUSED" : timecode(model.seconds))
                         .font(Brand.digits(7 * w, 700))
                         .foregroundStyle(Brand.ink)
                 } else {
@@ -171,7 +171,7 @@ private struct QuietScreen: View {
                 if model.state == .recording || model.state == .finishing {
                     HStack(spacing: 2 * w) {
                         Circle().fill(Brand.red).frame(width: 3 * w, height: 3 * w)
-                        Text(model.state == .finishing ? "SAVING" : timecode(model.seconds))
+                        Text(model.state == .finishing ? "SAVING" : model.isPaused ? "PAUSED" : timecode(model.seconds))
                             .font(Brand.digits(7 * w, 700))
                             .foregroundStyle(Brand.red)
                     }

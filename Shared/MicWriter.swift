@@ -27,6 +27,7 @@ final class MicWriter {
     private var shape: CMFormatDescription?
     private var shift = CMTime.zero      // moves a later microphone's clock onto the file's
     private var changed = false
+    private var pauses = PauseTimeline()
     private(set) var failure: String?
     private(set) var droppedBuffers = 0
 
@@ -43,6 +44,10 @@ final class MicWriter {
         let backlog = waiting
         waiting = []
         backlog.forEach { write($0.sample, hostTime: $0.hostTime) }
+    }
+
+    func schedulePause(_ paused: Bool, at time: Double) -> Bool {
+        pauses.schedule(paused: paused, at: time)
     }
 
     /// What comes next is from another microphone, with its own clock.
@@ -64,6 +69,8 @@ final class MicWriter {
         guard failure == nil, let start,
               let format = CMSampleBufferGetFormatDescription(sample),
               let stream = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee else { return }
+        let duration = Double(CMSampleBufferGetNumSamples(sample)) / stream.mSampleRate
+        guard pauses.accepts(start: hostTime, duration: duration) else { return }
         var piece = sample
         var pieceHost = hostTime
         if firstPTS == nil {
@@ -95,9 +102,11 @@ final class MicWriter {
             }
             piece = same
         }
+        let removed = max(0, pauses.removed(at: pieceHost) - pauses.removed(at: firstHost))
+        let pauseShift = CMTime(seconds: removed, preferredTimescale: scale)
         if changed {
             let own = CMSampleBufferGetPresentationTimeStamp(piece)
-            var due = firstPTS + CMTime(seconds: pieceHost - firstHost, preferredTimescale: scale)
+            var due = firstPTS + CMTime(seconds: pieceHost - firstHost - removed, preferredTimescale: scale)
             // Sound already covered is left out.
             let late = Int(((endPTS - due).seconds * rate).rounded())
             if late > 0 {
@@ -109,7 +118,7 @@ final class MicWriter {
                                                        sampleBufferOut: &cut)
                 guard let cut else { return fail("the sound could not be joined") }
                 piece = cut
-                shift = endPTS - CMSampleBufferGetPresentationTimeStamp(cut)
+                shift = endPTS - CMSampleBufferGetPresentationTimeStamp(cut) + pauseShift
             } else {
                 let missing = -late
                 if missing > 0 {
@@ -119,12 +128,13 @@ final class MicWriter {
                     append(quiet)
                     due = endPTS
                 }
-                shift = due - own
+                shift = due - own + pauseShift
             }
             changed = false
         }
-        if shift != .zero {
-            guard let moved = Self.moved(piece, by: shift) else { return fail("the sound could not be moved") }
+        let effectiveShift = shift - pauseShift
+        if effectiveShift != .zero {
+            guard let moved = Self.moved(piece, by: effectiveShift) else { return fail("the sound could not be moved") }
             piece = moved
         }
         append(piece)

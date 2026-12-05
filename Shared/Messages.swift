@@ -120,6 +120,9 @@ struct PhoneStatus: Codable, Equatable {
     var cameraFPS: Int?           // frames a second the camera is running at
     var torch: Torch?             // what the light is really doing; nil when this lens has none
 
+    var pauseSupported: Bool? = nil
+    var paused: Bool? = nil
+
     var minutesLeft: Double { bytesPerSecond > 0 ? Double(freeBytes) / Double(bytesPerSecond) / 60 : 0 }
 }
 
@@ -127,6 +130,7 @@ enum MacMessage: Codable, Equatable {
     case hello(name: String, version: Int, role: LinkRole)
     case startTake(takeID: String)
     case stopTake
+    case setTakePaused(takeID: String, sequence: Int, paused: Bool, atPhoneHostTime: Double)
     case setLens(Lens)
     case setTorch(Torch)
     case ping(id: Int, sent: Double)
@@ -146,6 +150,7 @@ enum PhoneMessage: Codable, Equatable {
     case takes([TakeManifest])
     case takeDeleted(takeID: String)    // the phone holds nothing under that name any more
     case pong(id: Int, sent: Double, received: Double, replied: Double)
+    case pauseScheduled(takeID: String, sequence: Int, accepted: Bool)
     case refused(String)
     case level(Double)                  // peak of the phone's scratch sound in dB, a few times a second
     case exposure(iso: Double, shutterSeconds: Double)   // what the camera is using, several times a second

@@ -10,6 +10,7 @@ struct MainView: View {
 
     @ObservedObject var model: MacModel
     @ObservedObject var mic: MicMonitor
+    @ObservedObject var prompter: Prompter
     @AppStorage("floatOnTop") private var floating = true
     @State private var showTakes = false
 
@@ -24,9 +25,9 @@ struct MainView: View {
             }
         }
         .background(Brand.ink)
-        .overlay { if model.choosing { RecordChooser(model: model).transition(.opacity) } }
+        .overlay { if model.choosing { RecordChooser(model: model, audio: prompter.audio).transition(.opacity) } }
         .overlay { PairingView(model: model) }
-        .background(WindowShape(floating: floating))
+        .background(WindowShape(floating: floating, closed: { prompter.hide() }))
         .ignoresSafeArea()
         .animation(.easeOut(duration: 0.18), value: model.choosing)
     }
@@ -41,6 +42,17 @@ struct MainView: View {
             HStack(spacing: 0) {
                 connectionButton(u)
                 Spacer()
+                Button { prompter.toggle() } label: {
+                    Image(systemName: "text.alignleft")
+                        .font(.system(size: 11 * u, weight: .semibold))
+                        .foregroundStyle(prompter.shown ? Brand.bone : Brand.grey)
+                        .frame(width: 30 * u, height: 32 * u)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressStyle())
+                .help(prompter.shown ? "Close the teleprompter (⌘T)" : "Open the teleprompter (⌘T)")
+                .accessibilityLabel("Teleprompter")
+                .accessibilityAddTraits(prompter.shown ? .isSelected : [])
                 Button { floating.toggle() } label: {
                     Image(systemName: floating ? "pin.fill" : "pin")
                         .font(.system(size: 11 * u, weight: .semibold))
@@ -109,7 +121,7 @@ struct MainView: View {
         }
         .overlay(alignment: .bottom) { warnings(u).padding(18 * u) }
         .overlay { if showTakes { TakesView(model: model) } }
-        .overlay(Rectangle().strokeBorder(recording ? Brand.red : .clear, lineWidth: 2))
+        .overlay(Rectangle().strokeBorder(recording ? (model.recordingPaused ? Brand.amber : Brand.red) : .clear, lineWidth: 2))
         .overlay(alignment: .top) { Rule().opacity(recording ? 0 : 1) }
         .overlay(alignment: .bottom) { Rule().opacity(recording ? 0 : 1) }
         .clipped()
@@ -119,7 +131,7 @@ struct MainView: View {
         HStack(spacing: 7 * u) {
             Rectangle().fill(stateColour).frame(width: 7 * u, height: 7 * u)
             if recording {
-                Text(model.phase == .stopping ? "SAVING" : timecode(model.elapsed)).font(Brand.digits(15 * u, 700))
+                Text(model.phase == .stopping ? "SAVING" : model.pauseChanging ? (model.recordingPaused ? "RESUMING" : "PAUSING") : model.recordingPaused ? "PAUSED  " + timecode(model.elapsed) : timecode(model.elapsed)).font(Brand.digits(15 * u, 700))
             } else {
                 Caption(text: model.phase == .starting ? "Starting"
                         : model.deviceBlocker == nil ? "Ready" : "Not ready", size: 10.5 * u, colour: Brand.bone)
@@ -128,7 +140,7 @@ struct MainView: View {
         .foregroundStyle(recording ? Brand.ink : Brand.bone)
         .padding(.horizontal, 9 * u)
         .frame(height: 26 * u)
-        .background(recording ? Brand.red : Brand.ink.opacity(0.72))
+        .background(recording ? (model.recordingPaused ? Brand.amber : Brand.red) : Brand.ink.opacity(0.72))
         .overlay(Rectangle().strokeBorder(recording ? .clear : Brand.rule, lineWidth: 1))
         .accessibilityElement(children: .combine)
     }
@@ -287,7 +299,22 @@ struct MainView: View {
             .help(blocker ?? (idle ? "Start take (⌘↩)" : "Stop take (⌘↩)"))
             .accessibilityLabel(idle ? "Start take" : "Stop take")
             Rule(vertical: true)
-            phoneInfo(u).frame(maxWidth: .infinity)
+            if model.phase == .recording {
+                Button { model.toggleRecordingPause() } label: {
+                    VStack(spacing: 4 * u) {
+                        Image(systemName: model.recordingPaused ? "play.fill" : "pause.fill")
+                            .font(.system(size: 16 * u, weight: .semibold))
+                        Caption(text: model.recordingPaused ? "Resume" : "Pause", size: 9.5 * u, colour: Brand.bone)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+                }
+                .buttonStyle(PressStyle()).disabled(!model.canPause)
+                .opacity(model.canPause ? 1 : 0.4)
+                .help(model.pauseUnavailable ?? (model.recordingPaused ? "Resume recording" : "Pause recording"))
+                .accessibilityLabel(model.recordingPaused ? "Resume recording" : "Pause recording")
+            } else {
+                phoneInfo(u).frame(maxWidth: .infinity)
+            }
         }
     }
 
@@ -369,8 +396,12 @@ private struct Waveform: View {
 /// reach when recording moves to an app elsewhere.
 private struct WindowShape: NSViewRepresentable {
     let floating: Bool
+    let closed: () -> Void
 
-    final class Coordinator { var shaped = false }
+    final class Coordinator {
+        var shaped = false
+        var closing: NSObjectProtocol?
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -391,6 +422,18 @@ private struct WindowShape: NSViewRepresentable {
             // Set on the window: a minimum on the view would have the title bar's height added to it.
             window.contentMinSize = NSSize(width: MainView.narrowest,
                                            height: (MainView.narrowest * MainView.design.height / MainView.design.width).rounded())
+            if coordinator.closing == nil {
+                // Closing this window quits Clapless, even with the teleprompter still up.
+                coordinator.closing = NotificationCenter.default.addObserver(
+                    forName: NSWindow.willCloseNotification, object: window, queue: .main) { _ in
+                    MainActor.assumeIsolated {
+                        closed()
+                        // From the run loop, not from inside this queue's block: while a take is being
+                        // saved the quit waits, and saving needs the main queue to be free.
+                        NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
+                    }
+                }
+            }
             guard !coordinator.shaped else { return }
             coordinator.shaped = true
             Self.shape(window)

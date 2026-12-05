@@ -249,6 +249,10 @@ final class MicMonitor: NSObject, ObservableObject, AVCaptureAudioDataOutputSamp
         queue.async { self.writer?.begin(at: hostTime) }
     }
 
+    func schedulePause(_ paused: Bool, at time: Double) -> Bool {
+        queue.sync { writer?.schedulePause(paused, at: time) ?? false }
+    }
+
     func endRecording() async -> Recording? {
         lock.withLock { inTake = false }
         // A chosen microphone that came back during the take is taken up again now.

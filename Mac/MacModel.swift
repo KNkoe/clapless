@@ -13,6 +13,21 @@ final class MacModel: ObservableObject {
     @Published private(set) var quality: PhoneClient.Quality?
     @Published private(set) var phase = Phase.idle
     @Published private(set) var elapsed = 0.0
+    @Published private(set) var recordingPaused = false
+    @Published private(set) var pauseChanging = false
+    private var pauses = PauseTimeline()
+    private var pauseClockOffset: Double?
+    private var pauseSequence = 0
+    private var pausePending: (sequence: Int, paused: Bool, time: Double, acknowledged: Bool)?
+    private var startedHost = 0.0
+    var canPause: Bool {
+        phase == .recording && linked && status?.pauseSupported == true && quality != nil && !pauseChanging
+    }
+    var pauseUnavailable: String? {
+        if status?.pauseSupported != true { return "Update Clapless on the iPhone to pause recordings" }
+        if !linked || quality == nil { return "Connect to the iPhone before changing pause state" }
+        return nil
+    }
     @Published private(set) var faceHistory: [Double] = []
     @Published private(set) var phoneLevel = MicLevel.floorDB
     @Published private(set) var pairedName: String?
@@ -24,6 +39,8 @@ final class MacModel: ObservableObject {
     @Published private(set) var progress: [String: Downloader.Progress] = [:]
     @Published private(set) var deletesWaiting = 0        // deleted here, still on the iPhone
     @Published private(set) var deleteProblem: String?
+    @Published private(set) var deletingTakes: Set<String> = []
+    private var localFoldersCheckedAt = Date.distantPast
     @Published private(set) var disconnected = false      // on purpose, until Connect is pressed
     @Published private(set) var leaving = false           // disconnecting once the take has arrived
     @Published private(set) var macFreeBytes: Int64?
@@ -109,7 +126,8 @@ final class MacModel: ObservableObject {
     // MARK: - What can happen now
 
     /// Why Start is off, or nil when a take can begin.
-    var blocker: String? { deviceBlocker ?? screenBlocker }
+    var audioPromptBlocker: (() -> String?)?
+    var blocker: String? { deviceBlocker ?? screenBlocker ?? audioPromptBlocker?() }
 
     /// What is wrong with the screen choice; it can be put right where the choice is made.
     var screenBlocker: String? {
@@ -266,6 +284,12 @@ final class MacModel: ObservableObject {
         lensReminded = true
         faceHistory = []
         elapsed = 0
+        pauses = PauseTimeline()
+        pauseClockOffset = nil
+        pauseSequence = 0
+        pausePending = nil
+        pauseChanging = false
+        recordingPaused = false
         phase = .starting
         activity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiated, .idleSystemSleepDisabled, .idleDisplaySleepDisabled], reason: "Recording a take")
@@ -303,13 +327,48 @@ final class MacModel: ObservableObject {
         return nil
     }
 
+    @discardableResult
+    func setRecordingPaused(_ paused: Bool) -> String? {
+        guard canPause, let id = takeID, let quality else {
+            return pauseUnavailable ?? "A recording must be running with no pause change pending."
+        }
+        guard paused != recordingPaused else { return nil }
+        // Schedule both devices on matching host clocks, with enough lead time for delivery.
+        let offset = pauseClockOffset ?? quality.clockOffset
+        pauseClockOffset = offset
+        let time = HostClock.now + max(0.75, quality.roundTripMs / 1000 * 3 + 0.2)
+        guard mic.schedulePause(paused, at: time),
+              !screenRunning || screen.schedulePause(paused, at: time),
+              pauses.schedule(paused: paused, at: time) else {
+            stopTake(because: "A recording track could not schedule the pause; the take was stopped.")
+            return "Could not schedule pause for every track."
+        }
+        pauseSequence += 1
+        pausePending = (pauseSequence, paused, time, false)
+        pauseChanging = true
+        client.send(.setTakePaused(takeID: id, sequence: pauseSequence, paused: paused, atPhoneHostTime: time + offset))
+        return nil
+    }
+
+    func toggleRecordingPause() {
+        if let why = setRecordingPaused(!recordingPaused) { message = why }
+    }
+
     func stopTake(because problem: String? = nil, then: (() -> Void)? = nil) {
         guard phase == .recording || phase == .starting, let id = takeID else {
-            then?()
+            if phase == .stopping, let then {
+                // Already being saved: wait for that, then carry on.
+                let before = afterStop
+                afterStop = { before?(); then() }
+            } else {
+                then?()
+            }
             return
         }
         let neverBegan = phase == .starting
         phase = .stopping
+        pausePending = nil
+        pauseChanging = false
         afterStop = then
         if let problem { message = problem }
         if phoneAsked {
@@ -385,6 +444,7 @@ final class MacModel: ObservableObject {
 
     private func finishedStopping() {
         phase = .idle
+        recordingPaused = false
         takeID = nil
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil
@@ -420,22 +480,38 @@ final class MacModel: ObservableObject {
     /// Not while either device is still writing the take, or the Mac is checking it.
     func canDelete(_ record: TakeRecord) -> Bool {
         let onPhone = status?.takeID == record.take && (status?.state == .recording || status?.state == .finishing)
-        return takeID != record.take && !onPhone && progress[record.take]?.checking != true
+        return library.containsFolder(record.take) && !deletingTakes.contains(record.take) && takeID != record.take && !onPhone && progress[record.take]?.checking != true
     }
 
     /// What the take takes up on this Mac.
     func size(of record: TakeRecord) -> Int { TakeRemoval.size(of: library.folder(record.take)) }
 
-    func delete(_ record: TakeRecord, toTrash: Bool) {
-        guard canDelete(record) else { return }
+    func delete(_ records: [TakeRecord], toTrash: Bool) {
+        let eligible = records.filter(canDelete)
+        let ids = eligible.map(\.take)
+        guard !ids.isEmpty else { return }
         deleteProblem = nil
-        downloader.delete(record.take, toTrash: toTrash) { [weak self] why in
+        deletingTakes.formUnion(ids)
+        let skipped = records.count - eligible.count
+        downloader.delete(ids, toTrash: toTrash) { [weak self] failures in
             MainActor.assumeIsolated {
-                self?.deleteProblem = why
-                self?.freeCheckedAt = .distantPast
+                guard let self else { return }
+                self.deletingTakes.subtract(ids)
+                var notes: [String] = []
+                if skipped > 0 { notes.append("\(skipped) take(s) were no longer eligible.") }
+                if !failures.isEmpty {
+                    notes.append("Could not remove \(failures.count) take(s): " + failures.keys.sorted().map {
+                        "\($0): \(failures[$0] ?? "Unknown error")"
+                    }.joined(separator: "; "))
+                }
+                self.deleteProblem = notes.isEmpty ? nil : notes.joined(separator: " ")
+                self.freeCheckedAt = .distantPast
+                self.library.refreshLocalFolders()
             }
         }
     }
+
+    func refreshTakes() { library.refreshLocalFolders() }
 
     func switchLens() {
         guard phase == .idle, let status, status.state == .ready else { return }
@@ -512,6 +588,9 @@ final class MacModel: ObservableObject {
             quality = nil
         }
         downloader.linkChanged(up)
+        if !up, phase == .recording, pauseChanging {
+            stopTake(because: "The iPhone disconnected during a pause change. The take was stopped.")
+        }
         // Lost while waiting to leave: stay away, and the iPhone closes itself for want of a Mac.
         if !up, leaving { leave() }
     }
@@ -551,6 +630,14 @@ final class MacModel: ObservableObject {
                     stopTake(because: manifest.endReason ?? "The iPhone stopped recording")
                 }
             }
+        case .pauseScheduled(let id, let sequence, let accepted):
+            guard id == takeID, var pending = pausePending, pending.sequence == sequence else { break }
+            guard accepted, HostClock.now < pending.time else {
+                stopTake(because: "The iPhone could not confirm the pause in time. The take was stopped.")
+                break
+            }
+            pending.acknowledged = true
+            pausePending = pending
         case .takes(let list):
             list.forEach { downloader.offer($0) }
         case .takeDeleted(let id):
@@ -574,11 +661,28 @@ final class MacModel: ObservableObject {
     private func began() {
         phase = .recording
         startedAt = Date()
+        startedHost = HostClock.now
     }
 
     private func tick() {
         if leaving, canDisconnect, !sendingTake { leave() }
-        if phase == .recording { elapsed = Date().timeIntervalSince(startedAt) }
+        if phase == .recording {
+            let now = HostClock.now
+            elapsed = max(0, now - startedHost - pauses.removed(at: now))
+            if let pending = pausePending, now >= pending.time {
+                if pending.acknowledged {
+                    pausePending = nil
+                    recordingPaused = pending.paused
+                    pauseChanging = false
+                } else {
+                    stopTake(because: "The iPhone did not acknowledge the pause. The take was stopped.")
+                }
+            }
+        }
+        if Date().timeIntervalSince(localFoldersCheckedAt) > 1 {
+            localFoldersCheckedAt = Date()
+            refreshTakes()
+        }
         if choosing, Date().timeIntervalSince(appsCheckedAt) > 1 { refreshSources() }
         if Date().timeIntervalSince(freeCheckedAt) > 5 {
             freeCheckedAt = Date()
@@ -634,6 +738,15 @@ final class MacModel: ObservableObject {
         case "stop":
             guard let id = takeID, phase == .recording || phase == .starting else { return no("No take is running.") }
             stopTake { [self] in ok(["take": id, "folder": library.folder(id).path]) }
+        case "pause", "resume":
+            let wanted = name == "pause"
+            if let why = setRecordingPaused(wanted) { return no(why) }
+            let id = takeID
+            Task { @MainActor in
+                while pauseChanging && phase == .recording { try? await Task.sleep(for: .milliseconds(50)) }
+                if phase == .recording, takeID == id, recordingPaused == wanted { ok(summary()) }
+                else { no(message ?? "The pause change failed.") }
+            }
         case "takes":
             ok(["takes": takes.prefix(20).map { describe($0) }])
         case "mic":
@@ -757,7 +870,7 @@ final class MacModel: ObservableObject {
             phone["lensWiped"] = status.lensWiped ?? false
         }
         return [
-            "phase": phase.rawValue, "take": orNull(takeID), "seconds": Int(elapsed), "iphone": phone,
+            "phase": phase.rawValue, "paused": recordingPaused, "pauseChanging": pauseChanging, "canPause": canPause, "take": orNull(takeID), "seconds": Int(elapsed), "iphone": phone,
             "microphone": [
                 "selected": mic.selectedName ?? "Mac default", "using": orNull(mic.activeName),
                 "note": orNull(mic.standInNote), "state": "\(mic.state)", "levelDB": Int(mic.bar.rounded()),

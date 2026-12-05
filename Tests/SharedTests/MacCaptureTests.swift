@@ -211,6 +211,44 @@ final class MacCaptureTests: XCTestCase {
         XCTAssertEqual(length, 5, accuracy: 0.07)
     }
 
+    func testPausedMicAndScreenRemoveTheSameInterval() async throws {
+        let micURL = root.appendingPathComponent("paused.m4a")
+        let screenURL = root.appendingPathComponent("paused.mp4")
+        let mic = MicWriter(url: micURL)
+        let screen = ScreenWriter(url: screenURL, width: 640, height: 400)
+        mic.begin(at: Self.start)
+        screen.show(try picture(bright: false), at: Self.start)
+        for writer in [mic.schedulePause, screen.schedulePause] {
+            XCTAssertTrue(writer(true, Self.start + 1))
+            XCTAssertTrue(writer(false, Self.start + 2))
+        }
+        var audioTime = Self.start
+        for frame in 0..<150 {
+            let now = Self.start + Double(frame) / 30
+            if frame == 45 { screen.show(try picture(bright: true), at: now) }
+            if frame == 50 { screen.show(try picture(bright: false), at: now) }
+            if frame == 90 { screen.show(try picture(bright: true), at: now) }
+            while audioTime < now + 1.0 / 30 {
+                mic.append(try sound(audioTime), hostTime: audioTime)
+                audioTime += 1024.0 / 48_000
+            }
+            screen.advance(to: now)
+            try await Task.sleep(for: .milliseconds(8))
+        }
+        let micDone: MicWriter.Result? = await withCheckedContinuation { done in mic.finish { done.resume(returning: $0) } }
+        let screenDone: ScreenWriter.Result? = await withCheckedContinuation { done in
+            screen.finish(at: Self.start + 5) { done.resume(returning: $0) }
+        }
+        XCTAssertEqual(try XCTUnwrap(micDone).seconds, 4, accuracy: 0.05)
+        XCTAssertEqual(try XCTUnwrap(screenDone).seconds, 4, accuracy: 0.05)
+        let raw = try ffmpeg(["-i", micURL.path, "-af", "aresample=48000:async=1:first_pts=0", "-ac", "1", "-f", "f32le", "-"])
+        let values = raw.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+        let beep = try XCTUnwrap(values.firstIndex { abs($0) > 0.15 })
+        XCTAssertEqual(Double(beep) / 48_000, 2, accuracy: 0.035)
+        let luma = try ffmpeg(["-i", screenURL.path, "-vf", "scale=1:1,format=gray", "-f", "rawvideo", "-"])
+        XCTAssertEqual(try XCTUnwrap(luma.firstIndex { $0 > 150 }), 60, accuracy: 1)
+    }
+
     private func talk(_ voice: inout VoiceLevel, amplitude: Double, seconds: Int) {
         for half in 0..<(seconds * 2) {
             let now = half % 4 < 2 ? amplitude : 0.0002           // a second of talk, a second of room

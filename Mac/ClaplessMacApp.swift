@@ -7,7 +7,7 @@ struct ClaplessMacApp: App {
 
     var body: some Scene {
         Window("Clapless", id: "studio") {
-            MainView(model: delegate.model, mic: delegate.model.mic)
+            MainView(model: delegate.model, mic: delegate.model.mic, prompter: delegate.prompter)
                 .preferredColorScheme(.dark)
         }
         .windowStyle(.hiddenTitleBar)
@@ -24,7 +24,17 @@ struct ClaplessMacApp: App {
             CommandMenu("Take") {
                 Button("Start or Stop Take") { delegate.model.toggle() }
                     .keyboardShortcut(.return, modifiers: .command)
+                Button("Pause or Resume Recording") { delegate.model.toggleRecordingPause() }
+                    .keyboardShortcut("p", modifiers: [.command, .shift])
                 Button("Switch iPhone Camera") { delegate.model.switchLens() }
+                Divider()
+                Button("Show or Hide Teleprompter") { delegate.prompter.toggle() }
+                    .keyboardShortcut("t", modifiers: .command)
+                Button("Toggle Teleprompter Audio") { delegate.prompter.show(); delegate.prompter.setAudio(!delegate.prompter.audio.enabled) }
+                    .keyboardShortcut("t", modifiers: [.command, .shift])
+                Button("Open Script…") { delegate.prompter.chooseFile() }
+                    .keyboardShortcut("o", modifiers: .command)
+                Button("Paste Script") { delegate.prompter.show(); delegate.prompter.paste() }
                 Divider()
                 Button("Forget Paired iPhone") { delegate.model.forgetPhone() }
             }
@@ -35,6 +45,7 @@ struct ClaplessMacApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = MacModel()
+    lazy var prompter = Prompter(model: model)
     private let control = ControlSocket()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -46,17 +57,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.terminate(nil)
             return
         }
+        _ = prompter
         model.start()
-        control.start { [model] command, argument, reply in
-            MainActor.assumeIsolated { model.command(command, argument, reply: reply) }
+        control.start { [model, prompter] command, argument, reply in
+            MainActor.assumeIsolated {
+                if command == "prompter" { prompter.command(argument, reply: reply) }
+                else { model.command(command, argument, reply: reply) }
+            }
         }
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    /// Closing the main window quits (see `WindowShape`), whether or not the teleprompter is open.
+    /// Closing the teleprompter alone never does.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     /// Quitting during a take stops it properly first.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard model.phase == .recording || model.phase == .starting else { return .terminateNow }
+        prompter.hide()
+        guard model.phase != .idle else { return .terminateNow }
         model.stopTake(because: "Clapless was quit during the take") {
             sender.reply(toApplicationShouldTerminate: true)
         }

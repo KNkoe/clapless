@@ -32,6 +32,20 @@ final class RemovalTests: XCTestCase {
         XCTAssertEqual(TakeRemoval.size(of: root.appendingPathComponent("missing")), 0)
     }
 
+    func testOnlyActualLocalTakeDirectoriesCount() throws {
+        try make("one", files: ["camera.mov": 10])
+        try Data(count: 1).write(to: root.appendingPathComponent("not-folder"))
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("alias"),
+                                                   withDestinationURL: outside)
+        XCTAssertTrue(TakeRemoval.localFolderExists("one", in: root))
+        XCTAssertFalse(TakeRemoval.localFolderExists("missing", in: root))
+        XCTAssertFalse(TakeRemoval.localFolderExists("not-folder", in: root))
+        XCTAssertFalse(TakeRemoval.localFolderExists("alias", in: root))
+        XCTAssertFalse(TakeRemoval.localFolderExists("..", in: root))
+        try TakeRemoval.remove("one", from: root)
+        XCTAssertFalse(TakeRemoval.localFolderExists("one", in: root))
+    }
+
     func testRemovesOnlyTheTakeAskedFor() throws {
         try make("one", files: ["camera.mov": 10, ".incoming/manifest.json": 5])
         try make("two", files: ["camera.mov": 10])

@@ -18,6 +18,7 @@ final class TakeRecorder: NSObject, AVAssetWriterDelegate, @unchecked Sendable {
     private var startPTS: CMTime?
     private var lastPTS = CMTime.zero
     private var finishing = false
+    private var pauses = PauseTimeline()
 
     private let lock = NSLock()
     private var manifest: TakeManifest
@@ -75,10 +76,25 @@ final class TakeRecorder: NSObject, AVAssetWriterDelegate, @unchecked Sendable {
         try directory.write(manifest)
     }
 
+    func schedulePause(_ paused: Bool, at time: Double) -> Bool {
+        guard !finishing, startPTS != nil else { return false }
+        return pauses.schedule(paused: paused, at: time)
+    }
+
     /// Returns false when the take can no longer be written.
     @discardableResult
     func append(_ sample: CMSampleBuffer, isVideo: Bool) -> Bool {
         guard !finishing else { return true }
+        let original = CMSampleBufferGetPresentationTimeStamp(sample)
+        let host = hostTime(original)
+        let duration = CMSampleBufferGetDuration(sample).seconds
+        let audioDuration = isVideo ? 0 : CMSampleBufferGetFormatDescription(sample)
+            .flatMap { CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee.mSampleRate }
+            .map { Double(CMSampleBufferGetNumSamples(sample)) / $0 } ?? duration
+        guard pauses.accepts(start: host, duration: isVideo ? 0 : (audioDuration.isFinite ? audioDuration : 0)) else { return true }
+        guard let sample = PauseTimeline.retime(sample, removing: pauses.removed(at: host)) else {
+            return fail("a paused frame could not be retimed")
+        }
         let pts = CMSampleBufferGetPresentationTimeStamp(sample)
         if startPTS == nil {
             guard isVideo else { return true }   // the take starts on a picture
@@ -86,7 +102,6 @@ final class TakeRecorder: NSObject, AVAssetWriterDelegate, @unchecked Sendable {
             guard writer.startWriting() else { return fail(writer.error?.localizedDescription ?? "could not start") }
             writer.startSession(atSourceTime: pts)
             startPTS = pts
-            let host = hostTime(pts)
             lock.withLock { manifest.firstFrameHostTime = host }
         }
         guard writer.status == .writing else { return fail(writer.error?.localizedDescription ?? "the writer stopped") }

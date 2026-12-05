@@ -247,6 +247,10 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         first = nil
     }
 
+    func schedulePause(_ paused: Bool, at time: Double) -> Bool {
+        queue.sync { writer?.schedulePause(paused, at: time) ?? false }
+    }
+
     func stop() async -> Recording {
         let stopped = HostClock.now
         let current: SCStream? = queue.sync {

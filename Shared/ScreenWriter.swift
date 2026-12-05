@@ -32,12 +32,18 @@ final class ScreenWriter {
     private var next = 0
     private var written = 0
     private var skipped = 0
+    private var pauses = PauseTimeline()
+    private var pausedPicture: CVPixelBuffer?
     private(set) var failure: String?
 
     init(url: URL, width: Int, height: Int) {
         self.url = url
         self.width = width
         self.height = height
+    }
+
+    func schedulePause(_ paused: Bool, at time: Double) -> Bool {
+        pauses.schedule(paused: paused, at: time)
     }
 
     /// A new picture, and the moment it appeared on screen.
@@ -49,7 +55,18 @@ final class ScreenWriter {
             latest = buffer
             return
         }
-        queued.append((buffer, hostTime))
+        if pauses.isPaused(at: hostTime) {
+            // Keep only the live screen state for the first resumed frame, never a paused sequence.
+            pausedPicture = buffer
+            return
+        }
+        let mapped = pauses.compressed(hostTime)
+        if let picture = pausedPicture,
+           let end = pauses.intervals.last?.end, end <= hostTime {
+            queued.append((picture, pauses.compressed(end)))
+        }
+        pausedPicture = nil
+        queued.append((buffer, mapped))
     }
 
     /// Write every frame due by `now`.
@@ -59,7 +76,18 @@ final class ScreenWriter {
 
     private func write(upTo time: Double) {
         guard failure == nil, let firstHost, let writer, let input, let adaptor else { return }
-        while firstHost + Double(next) / Double(Self.fps) <= time {
+        let paused = pauses.isPaused(at: time)
+        let mapped = pauses.compressed(time)
+        // Do not emit a frame at the frozen boundary until recording actually resumes.
+        let limit = paused ? mapped - 0.000001 : mapped
+        if !paused, let picture = pausedPicture {
+            // A static screen may not deliver a fresh frame after resume.
+            if let end = pauses.intervals.last?.end, end <= time {
+                queued.append((picture, pauses.compressed(end)))
+                pausedPicture = nil
+            }
+        }
+        while firstHost + Double(next) / Double(Self.fps) <= limit {
             let moment = firstHost + Double(next) / Double(Self.fps)
             while let change = queued.first, change.hostTime <= moment + 0.001 {
                 latest = change.buffer

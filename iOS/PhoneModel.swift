@@ -42,6 +42,9 @@ final class PhoneModel: ObservableObject {
     private let link: PhoneLink
     private let takes: URL
     private var recorder: TakeRecorder?
+    private var pauseTimeline = PauseTimeline()
+    private var pauseSequence = 0
+    var isPaused: Bool { state == .recording && pauseTimeline.isPaused(at: HostClock.now) }
     private var timer: Timer?
     private var load = LoadMeter()
     private var observers: [NSObjectProtocol] = []
@@ -288,6 +291,22 @@ final class PhoneModel: ObservableObject {
         switch message {
         case .startTake(let id): startTake(id)
         case .stopTake: stopTake(reason: nil)
+        case .setTakePaused(let id, let sequence, let paused, let time):
+            guard state == .recording, recorder?.current.takeID == id, sequence > pauseSequence else {
+                link.send(.pauseScheduled(takeID: id, sequence: sequence, accepted: false))
+                return
+            }
+            pauseSequence = sequence
+            camera.schedulePause(takeID: id, paused: paused, at: time) { [weak self] accepted in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if accepted, self.recorder?.current.takeID == id {
+                        _ = self.pauseTimeline.schedule(paused: paused, at: time)
+                    }
+                    self.link.send(.pauseScheduled(takeID: id, sequence: sequence, accepted: accepted))
+                    self.tick()
+                }
+            }
         case .setLens(let new): choose(new)
         case .setTorch(let wanted): setTorch(wanted)
         case .listTakes: link.send(.takes(storedTakes()))
@@ -358,6 +377,8 @@ final class PhoneModel: ObservableObject {
         }
         guard state == .ready, active else { return refuse("The iPhone camera is not ready.") }
         guard freeBytes() > Self.spaceToStart else { return refuse("The iPhone is nearly full.") }
+        pauseTimeline = PauseTimeline()
+        pauseSequence = 0
         state = .recording
         recordedYet = true
         sending = nil
@@ -556,7 +577,7 @@ final class PhoneModel: ObservableObject {
             iso: camera.exposure?.iso, shutterSeconds: camera.exposure?.seconds, lensWiped: lensWiped,
             screenMirrored: screenMirrored, fileMirrored: camera.fileMirrored,
             processor: load.wholePhone(), appProcessor: load.thisApp(), cameraStrain: camera.strain,
-            cameraFPS: camera.framesPerSecond, torch: torch)
+            cameraFPS: camera.framesPerSecond, torch: torch, pauseSupported: true, paused: isPaused)
         warnings = status.warnings
         link.send(.status(status))
     }

@@ -82,20 +82,26 @@ final class Downloader: @unchecked Sendable {
 
     /// Delete a take here and ask the iPhone to delete its copy, now or when it next connects.
     /// `completion` gets the reason when nothing could be deleted, on the main queue.
-    func delete(_ take: String, toTrash: Bool, completion: @escaping (String?) -> Void) {
+    func delete(_ takes: [String], toTrash: Bool, completion: @escaping ([String: String]) -> Void) {
         queue.async { [self] in
-            func answer(_ why: String?) { DispatchQueue.main.async { completion(why) } }
-            guard assembling != take else { return answer("That take is still being checked. Try again in a moment.") }
-            do {
-                try library.delete(take, toTrash: toTrash)
-            } catch {
-                return answer("Could not delete the take: \(error.localizedDescription)")
+            var failures: [String: String] = [:]
+            for take in takes {
+                guard assembling != take else {
+                    failures[take] = "Still being checked"
+                    continue
+                }
+                do {
+                    try library.delete(take, toTrash: toTrash)
+                    jobs[take] = nil
+                    if asking?.take == take { drop() }
+                    report(take)
+                    if linked { client.send(.deleteTake(takeID: take)) }
+                } catch {
+                    failures[take] = error.localizedDescription
+                }
             }
-            jobs[take] = nil
-            if asking?.take == take { drop() }
-            report(take)
-            if linked { client.send(.deleteTake(takeID: take)) }
-            answer(nil)
+            let result = failures
+            DispatchQueue.main.async { completion(result) }
             next()
         }
     }
@@ -118,6 +124,7 @@ final class Downloader: @unchecked Sendable {
             client.send(.deleteTake(takeID: take))
             return
         }
+        guard library.allowsIncoming(take) else { return }
         if let camera = library.record(take)?.camera {
             // Already here. Tell the phone again in case the message was lost.
             if let sha = manifest.sha256, sha == camera.phoneSha256 {
@@ -130,7 +137,10 @@ final class Downloader: @unchecked Sendable {
                 try library.create(take, created: manifest.created, status: .transferring)
             }
             let directory = library.incoming(take)
-            try directory.create()
+            guard library.containsFolder(take) else { return }
+            if !FileManager.default.fileExists(atPath: directory.url.path) {
+                try FileManager.default.createDirectory(at: directory.url, withIntermediateDirectories: false)
+            }
             if let old = jobs[take]?.manifest, old.segments.count > manifest.segments.count { return }
             try directory.write(manifest)
         } catch {
@@ -163,6 +173,13 @@ final class Downloader: @unchecked Sendable {
     }
 
     private func next() {
+        // Finder may remove a take while a transfer is running. Do not recreate it or
+        // delete the phone backup; cancel only the stale local transfer.
+        for take in Array(jobs.keys) where !library.containsFolder(take) && assembling != take {
+            jobs[take] = nil
+            if asking?.take == take { drop() }
+            report(take)
+        }
         guard asking == nil else { return }
         let waiting = jobs.values.filter { $0.problem == nil }.sorted { $0.manifest.created < $1.manifest.created }
         if assembling == nil, let job = waiting.first(where: {
@@ -228,6 +245,13 @@ final class Downloader: @unchecked Sendable {
 
     private func receive(_ type: FrameType, _ data: Data, from source: FramedLink?) {
         guard source === link, let asked = asking else { return }
+        guard library.containsFolder(asked.take) else {
+            jobs[asked.take] = nil
+            drop()
+            report(asked.take)
+            next()
+            return
+        }
         lastData = Date()
         if type == .message, case .refused(let why) = try? Coding.decoder.decode(PhoneMessage.self, from: data) {
             return refused(why)
@@ -308,7 +332,9 @@ final class Downloader: @unchecked Sendable {
                 queue.async { [self] in
                     jobs[take] = nil
                     assembling = nil
-                    client.send(.takeVerified(takeID: take, sha256: manifest.sha256 ?? ""))
+                    if library.containsFolder(take), library.record(take)?.camera != nil {
+                        client.send(.takeVerified(takeID: take, sha256: manifest.sha256 ?? ""))
+                    }
                     report(take)
                     next()
                 }

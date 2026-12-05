@@ -74,48 +74,107 @@ private func fileSize(_ count: Int) -> String {
 /// Every take, newest first, ruled like a parts list. Drawn over the picture.
 struct TakesView: View {
     @ObservedObject var model: MacModel
-    @State private var asking: String?          // the take whose delete is waiting for a yes
+    @State private var selecting = false
+    @State private var selected: Set<String> = []
+    @State private var asking: Set<String> = []
     @State private var sizes: [String: Int] = [:]
 
+    private var eligible: Set<String> { Set(model.takes.filter(model.canDelete).map(\.take)) }
+    private var selectedEligible: Set<String> { selected.intersection(eligible) }
+    private var confirming: [TakeRecord] { model.takes.filter { asking.contains($0.take) } }
+
     var body: some View {
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                HStack {
-                    Caption(text: model.takes.isEmpty ? "Takes" : "Takes · \(fileSize(sizes.values.reduce(0, +)))")
-                    Spacer()
-                    Caption(text: "Movies › Clapless")
-                }
-                .padding(14)
-                Rule()
-                if let problem = model.deleteProblem {
-                    note(problem, colour: Brand.amber)
-                }
-                if model.deletesWaiting > 0 {
-                    let count = model.deletesWaiting == 1 ? "1 deleted take is" : "\(model.deletesWaiting) deleted takes are"
-                    note("\(count) still on the iPhone. Open Clapless there to free the space.", colour: Brand.grey)
-                }
-                if model.takes.isEmpty {
-                    Text("Takes appear here.")
-                        .font(Brand.font(13))
-                        .foregroundStyle(Brand.grey)
-                        .padding(.top, 48)
-                }
-                ForEach(model.takes) { take in
-                    TakeRow(summary: TakeSummary(take: take, progress: model.progress[take.take],
-                                                 linked: model.linked),
-                            deletable: model.canDelete(take),
-                            reveal: { model.reveal(take) },
-                            askDelete: { asking = asking == take.take ? nil : take.take })
-                    if asking == take.take, model.canDelete(take) {
-                        DeleteQuestion(take: take, size: sizes[take.take] ?? 0, linked: model.linked,
-                                       delete: { toTrash in asking = nil; model.delete(take, toTrash: toTrash) },
-                                       cancel: { asking = nil })
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Caption(text: selecting ? "\(selectedEligible.count) selected" :
+                    model.takes.isEmpty ? "Takes" : "Takes · \(fileSize(sizes.values.reduce(0, +)))")
+                Spacer(minLength: 0)
+                if selecting {
+                    Button(selectedEligible == eligible ? "Clear" : "Select all") {
+                        selected = selectedEligible == eligible ? [] : eligible
+                        asking = []
                     }
-                    Rule()
+                    .disabled(eligible.isEmpty)
+                    Button("Done") { selecting = false; selected = []; asking = [] }
+                } else {
+                    Button("Select") { selecting = true; asking = [] }
+                        .disabled(eligible.isEmpty)
                 }
+            }
+            .font(Brand.font(11, 600))
+            .buttonStyle(.plain)
+            .foregroundStyle(Brand.bone)
+            .padding(14)
+            Rule()
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    if let problem = model.deleteProblem {
+                        note(problem, colour: Brand.amber)
+                    }
+                    if model.deletesWaiting > 0 {
+                        let count = model.deletesWaiting == 1 ? "1 deleted take is" : "\(model.deletesWaiting) deleted takes are"
+                        note("\(count) still on the iPhone. Open Clapless there to free the space.", colour: Brand.grey)
+                    }
+                    if model.takes.isEmpty {
+                        Text("No local takes.")
+                            .font(Brand.font(13))
+                            .foregroundStyle(Brand.grey)
+                            .padding(.top, 48)
+                    }
+                    ForEach(model.takes) { take in
+                        TakeRow(summary: TakeSummary(take: take, progress: model.progress[take.take],
+                                                     linked: model.linked),
+                                deletable: model.canDelete(take),
+                                selecting: selecting,
+                                selected: selectedEligible.contains(take.take),
+                                toggleSelection: {
+                                    guard model.canDelete(take) else { return }
+                                    if !selected.insert(take.take).inserted { selected.remove(take.take) }
+                                    asking = []
+                                },
+                                reveal: { model.reveal(take) },
+                                askDelete: { asking = asking == [take.take] ? [] : [take.take] })
+                        Rule()
+                    }
+                }
+            }
+            if !confirming.isEmpty {
+                DeleteQuestion(takes: confirming, size: confirming.reduce(0) { $0 + (sizes[$1.take] ?? 0) },
+                               linked: model.linked,
+                               delete: { toTrash in
+                                   let targets = confirming
+                                   asking = []
+                                   model.delete(targets, toTrash: toTrash)
+                                   selected.subtract(targets.map(\.take))
+                               },
+                               cancel: { asking = [] })
+            } else if selecting {
+                Rule()
+                HStack {
+                    Text(fileSize(selectedEligible.reduce(0) { $0 + (sizes[$1] ?? 0) }))
+                        .font(Brand.digits(12)).foregroundStyle(Brand.grey)
+                    Spacer()
+                    Button {
+                        asking = selectedEligible
+                    } label: {
+                        Label("Delete selected", systemImage: "trash")
+                            .font(Brand.font(12, 700))
+                            .foregroundStyle(Brand.ink)
+                            .padding(.horizontal, 12).frame(height: 32)
+                            .background(Brand.red)
+                    }
+                    .buttonStyle(PressStyle())
+                    .disabled(selectedEligible.isEmpty)
+                    .opacity(selectedEligible.isEmpty ? 0.35 : 1)
+                }.padding(12)
             }
         }
         .background(Brand.ink.opacity(0.97))
+        .onAppear { model.refreshTakes() }
+        .onChange(of: eligible) { _, ids in
+            selected.formIntersection(ids)
+            asking.formIntersection(ids)
+        }
         // Measured when the list opens or a take changes, not on every redraw.
         .task(id: model.takes.map { "\($0.take) \($0.status.rawValue)" }) {
             sizes = Dictionary(uniqueKeysWithValues: model.takes.map { ($0.take, model.size(of: $0)) })
@@ -134,7 +193,7 @@ struct TakesView: View {
 
 /// Asked in place, under the take it is about, saying exactly what goes.
 private struct DeleteQuestion: View {
-    let take: TakeRecord
+    let takes: [TakeRecord]
     let size: Int
     let linked: Bool
     let delete: (_ toTrash: Bool) -> Void
@@ -142,10 +201,10 @@ private struct DeleteQuestion: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Delete this take?").font(Brand.font(13, 700)).foregroundStyle(Brand.bone)
+            Text(takes.count == 1 ? "Delete this take?" : "Delete \(takes.count) selected takes?").font(Brand.font(13, 700)).foregroundStyle(Brand.bone)
             Text(what).font(Brand.digits(11.5, 500)).foregroundStyle(Brand.bone)
-            if take.camera == nil {
-                Text("The camera file never arrived here, so the iPhone may hold the only full copy.")
+            if takes.contains(where: { $0.camera == nil }) {
+                Text("Some camera files may not have arrived here. The iPhone may hold the only full copy.")
                     .font(Brand.font(11.5, 600)).foregroundStyle(Brand.amber)
             }
             HStack(spacing: 8) {
@@ -188,19 +247,35 @@ private struct DeleteQuestion: View {
 private struct TakeRow: View {
     let summary: TakeSummary
     let deletable: Bool
+    let selecting: Bool
+    let selected: Bool
+    let toggleSelection: () -> Void
     let reveal: () -> Void
     let askDelete: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
+                if selecting {
+                    Button(action: toggleSelection) {
+                        Image(systemName: selected ? "checkmark.square.fill" : "square")
+                            .font(.system(size: 17))
+                            .foregroundStyle(selected ? Brand.bone : Brand.grey)
+                            .frame(width: 24, height: 26).contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressStyle())
+                    .disabled(!deletable)
+                    .opacity(deletable ? 1 : 0.35)
+                    .accessibilityLabel("Select take from \(summary.when)")
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
                 Rectangle().fill(summary.tint).frame(width: 6, height: 6)
                 Text(summary.when).font(Brand.digits(13, 700)).foregroundStyle(Brand.bone)
                 Spacer()
                 if let fraction = summary.fraction, summary.progress?.recording == false {
                     Text("\(Int(fraction * 100))%").font(Brand.digits(13, 700)).foregroundStyle(Brand.bone)
                 }
-                if summary.finished {
+                if summary.finished && !selecting {
                     Button(action: reveal) {
                         Caption(text: "Show", colour: Brand.bone)
                             .padding(.horizontal, 10)
@@ -211,6 +286,7 @@ private struct TakeRow: View {
                     .buttonStyle(PressStyle())
                     .help("Show in Finder")
                 }
+                if !selecting {
                 Button(action: askDelete) {
                     Image(systemName: "trash")
                         .font(.system(size: 11, weight: .semibold))
@@ -224,6 +300,7 @@ private struct TakeRow: View {
                 .opacity(deletable ? 1 : 0.35)
                 .help(deletable ? "Delete this take" : "This take is still being recorded or checked")
                 .accessibilityLabel("Delete take from \(summary.when)")
+                }
             }
             if !summary.finished {
                 Text(summary.title).font(Brand.font(12, 600)).foregroundStyle(Brand.bone)
@@ -236,6 +313,7 @@ private struct TakeRow: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
+        .background(selected ? Brand.bone.opacity(0.08) : Color.clear)
         .help(summary.take.warnings.joined(separator: "\n"))
         .accessibilityElement(children: .contain)
     }
