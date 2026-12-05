@@ -28,6 +28,16 @@ final class EditorModel: ObservableObject {
     @Published private(set) var lines: [String] = []          // what the agent is doing, newest last
     @Published var shown: String?                              // the video in the player
     @Published private(set) var problem: String?
+    @Published private(set) var parts: [TakeRecord] = []       // recorded afterwards to extend this video
+    /// What the agent is busy with now ("Thinking" between tools), and since when.
+    @Published private(set) var activity: String?
+    @Published private(set) var activitySince = Date()
+    /// When the agent last wrote anything, and whether its process is stopped (paused).
+    @Published private(set) var lastHeard = Date()
+    @Published private(set) var paused = false
+    /// Its turn ended while work runs in the background (a render); when it said it would look again.
+    @Published private(set) var waiting = false
+    @Published private(set) var wakeAt: String?
 
     private weak var mac: MacModel?
     private var watching: AnyCancellable?
@@ -43,6 +53,15 @@ final class EditorModel: ObservableObject {
         let model = EditorModel(take: take, mac: mac)
         open[take] = model
         return model
+    }
+
+    /// The take is being deleted: stop its agent and let it go.
+    static func forget(_ take: String) {
+        guard let model = open.removeValue(forKey: take) else { return }
+        if model.session.running != nil { model.stop() }
+        model.timer?.invalidate()
+        model.timer = nil
+        model.watching = nil
     }
 
     /// After a relaunch, keep watching edits that were still running when Clapless quit.
@@ -66,6 +85,7 @@ final class EditorModel: ObservableObject {
             session.model = UserDefaults.standard.string(forKey: "editor.model") ?? AgentModel.claude[0].id
         }
         record = mac.takes.first { $0.take == take }
+        parts = session.parts.compactMap { part in mac.takes.first { $0.take == part } }
         progress = mac.progress[take]
         shown = session.videos.last ?? sourceVideos.first?.path
         watching = mac.$takes.combineLatest(mac.$progress).receive(on: RunLoop.main).sink { [weak self] takes, progress in
@@ -73,6 +93,7 @@ final class EditorModel: ObservableObject {
             let new = takes.first { $0.take == self.take }
             let wasSource = self.shown == nil || self.sourceVideos.contains { $0.path == self.shown }
             self.record = new
+            self.parts = self.session.parts.compactMap { part in takes.first { $0.take == part } }
             self.progress = progress[self.take]
             if wasSource, self.session.videos.isEmpty { self.shown = self.sourceVideos.first?.path ?? self.shown }
             if self.session.queued, self.readiness == .ready { self.edit() }
@@ -93,13 +114,29 @@ final class EditorModel: ObservableObject {
 
     var sourceVideos: [Video] {
         var list: [Video] = []
-        for (file, name) in [("camera.mov", "Camera"), ("screen.mp4", "Screen")] {
-            let url = folder.appendingPathComponent(file)
-            if FileManager.default.fileExists(atPath: url.path), file != "camera.mov" || record?.camera != nil {
-                list.append(Video(path: url.path, name: name))
+        for (index, record) in ([record] + parts.map(Optional.some)).enumerated() {
+            guard let mac, let take = record?.take ?? (index == 0 ? self.take : nil) else { continue }
+            let folder = index == 0 ? self.folder : mac.takeFolder(take)
+            for (file, name) in [("camera.mov", "Camera"), ("screen.mp4", "Screen")] {
+                let url = folder.appendingPathComponent(file)
+                if FileManager.default.fileExists(atPath: url.path), file != "camera.mov" || record?.camera != nil {
+                    list.append(Video(path: url.path, name: index == 0 ? name : "\(name) \(index + 1)"))
+                }
             }
         }
         return list
+    }
+
+    /// Record more for this video: the next take is added to it.
+    func addPart(_ take: String) {
+        guard take != self.take, !session.parts.contains(take) else { return }
+        session.parts.append(take)
+        parts = session.parts.compactMap { part in mac?.takes.first { $0.take == part } }
+    }
+
+    func removePart(_ take: String) {
+        session.parts.removeAll { $0 == take }
+        parts.removeAll { $0.take == take }
     }
 
     var finishedVideos: [Video] {
@@ -111,6 +148,19 @@ final class EditorModel: ObservableObject {
     var length: Double? { record?.camera?.seconds ?? record?.screen?.seconds ?? record?.mic?.seconds }
 
     var readiness: Readiness {
+        let main = Self.readiness(of: record)
+        guard main == .ready else { return main }
+        for (index, part) in parts.enumerated() {
+            switch Self.readiness(of: part) {
+            case .ready: continue
+            case .waiting(let why): return .waiting("Recording \(index + 2): \(why.prefix(1).lowercased() + why.dropFirst())")
+            case .blocked(let why): return .blocked("Recording \(index + 2): \(why) Remove it to edit without it.")
+            }
+        }
+        return .ready
+    }
+
+    private static func readiness(of record: TakeRecord?) -> Readiness {
         guard let record else { return .blocked("This take is no longer on the Mac.") }
         switch record.status {
         case .recording: return .waiting("Recording")
@@ -129,7 +179,9 @@ final class EditorModel: ObservableObject {
         return .ready
     }
 
-    var tracks: [EditPrompt.Track] {
+    var tracks: [EditPrompt.Track] { Self.tracks(of: record) }
+
+    static func tracks(of record: TakeRecord?) -> [EditPrompt.Track] {
         guard let record else { return [] }
         var list: [EditPrompt.Track] = []
         if let camera = record.camera {
@@ -242,8 +294,14 @@ final class EditorModel: ObservableObject {
         let id = (session.runs.map(\.id).max() ?? 0) + 1
         let folder = runFolder(id)
         let comments = session.open.filter { revising == nil || $0.video == revising || isSource($0.video) }
+        let notes = session.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newParts = Set(session.newParts)
+        let promptParts = parts.compactMap { part -> EditPrompt.Part? in
+            guard let mac else { return nil }
+            return .init(folder: mac.takeFolder(part.take).path, tracks: Self.tracks(of: part), new: newParts.contains(part.take))
+        }
         let prompt = EditPrompt(
-            take: self.folder.path, tracks: tracks, media: media.map(\.path), notes: session.notes, style: style,
+            take: self.folder.path, tracks: tracks, parts: promptParts, media: media.map(\.path), notes: notes, style: style,
             skillFile: AgentCatalog.skillFile(style.skill)?.path, comments: comments, revisionOf: revising,
             project: session.project, result: folder.appendingPathComponent("result.json").path)
         let text = prompt.text(slashCommand: harness == .claude)
@@ -266,7 +324,10 @@ final class EditorModel: ObservableObject {
             session.comments[index].sentIn = id
         }
         session.runs.append(.init(id: id, started: Date(), state: .running, harness: harness.rawValue,
-                                  model: model.id, style: style.name, revisionOf: revising))
+                                  model: model.id, style: style.name, revisionOf: revising,
+                                  notes: notes.isEmpty ? nil : notes, parts: parts.map(\.take)))
+        // The notes went with this run; the field is left empty for the next follow-up.
+        session.notes = ""
         Notifier.ask()
         follow(id)
     }
@@ -277,7 +338,16 @@ final class EditorModel: ObservableObject {
         finish(run.id, stopped: true)
     }
 
-    private func isSource(_ path: String) -> Bool { path.hasPrefix(folder.path) }
+    private func isSource(_ path: String) -> Bool {
+        path.hasPrefix(folder.path + "/") || parts.contains { part in mac.map { path.hasPrefix($0.takeFolder(part.take).path + "/") } ?? false }
+    }
+
+    /// Carry on after the agent's process was stopped (paused) from outside.
+    func resume() {
+        guard let run = session.running, let pid = pid(of: run.id) else { return }
+        killpg(pid, SIGCONT)
+        paused = false
+    }
 
     private func pid(of run: Int) -> pid_t? {
         (try? String(contentsOf: runFolder(run).appendingPathComponent("pid"), encoding: .utf8))
@@ -293,7 +363,13 @@ final class EditorModel: ObservableObject {
         offset = 0
         partial = Data()
         lines = []
+        activity = nil
+        activitySince = Date()
+        paused = false
+        waiting = false
+        wakeAt = nil
         read()
+        heard()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -303,6 +379,11 @@ final class EditorModel: ObservableObject {
         read()
         guard let id = tailing, let run = session.runs.first(where: { $0.id == id }) else { return }
         guard run.state == .running else { timer?.invalidate(); timer = nil; return }
+        heard()
+        if let pid = pid(of: id) {
+            let stopped = AgentProcess.isPaused(pid)
+            if stopped != paused { paused = stopped }
+        }
         let exit = runFolder(id).appendingPathComponent("exit")
         if FileManager.default.fileExists(atPath: exit.path) {
             finish(id, stopped: false)
@@ -321,12 +402,36 @@ final class EditorModel: ObservableObject {
         offset += UInt64(data.count)
         partial.append(data)
         var found: [String] = []
+        var latest: AgentOutput.Activity?
         while let newline = partial.firstIndex(of: 0x0A) {
             let line = String(decoding: partial[partial.startIndex..<newline], as: UTF8.self)
             partial.removeSubrange(partial.startIndex...newline)
             found += AgentOutput.readable(line)
+            if let event = AgentOutput.activity(line) { latest = event }
         }
         if !found.isEmpty { lines = Array((lines + found).suffix(300)) }
+        switch latest {
+        case .doing(let what, let elapsed):
+            waiting = false
+            wakeAt = nil
+            if what != activity { activity = what; activitySince = Date() }
+            if let elapsed { activitySince = Date().addingTimeInterval(-elapsed) }
+        case .thinking:
+            waiting = false
+            if activity != "Thinking" { activity = "Thinking"; activitySince = Date() }
+        case .waiting(let until):
+            if let until { wakeAt = until }
+            if !waiting { waiting = true; activity = "Waiting for work running in the background"; activitySince = Date() }
+        case nil: break
+        }
+    }
+
+    /// When the log last grew.
+    private func heard() {
+        guard let id = tailing,
+              let date = try? FileManager.default.attributesOfItem(atPath: runFolder(id).appendingPathComponent("log.jsonl").path)[.modificationDate] as? Date
+        else { return }
+        if date != lastHeard { lastHeard = date }
     }
 
     private func finish(_ id: Int, stopped: Bool) {
@@ -358,10 +463,13 @@ final class EditorModel: ObservableObject {
                 ?? (code == nil ? "The agent stopped without saying why." : "The agent finished without delivering a video (exit \(code!)).")
         }
         session.runs[index] = run
-        // Comments a run did not act on go back to waiting for the next one.
+        // Comments and notes a run did not act on go back to waiting for the next one.
         if run.state != .done {
             for i in session.comments.indices where session.comments[i].sentIn == id { session.comments[i].sentIn = nil }
+            if let notes = run.notes, session.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { session.notes = notes }
         }
+        activity = nil
+        paused = false
         if let project = run.project { session.project = project }
         if run.state == .done { shown = run.video }
         if !stopped { Notifier.tell(take: take, run: run) }
@@ -430,7 +538,22 @@ enum AgentProcess {
         return pid
     }
 
+    /// Whether the agent (the shell's child) is stopped, as Ctrl-Z or a SIGSTOP leaves it.
+    static func isPaused(_ pid: pid_t) -> Bool {
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PGRP, pid]
+        var size = 0
+        guard sysctl(&mib, 4, nil, &size, nil, 0) == 0, size > 0 else { return false }
+        var procs = [kinfo_proc](repeating: kinfo_proc(), count: size / MemoryLayout<kinfo_proc>.stride + 4)
+        size = procs.count * MemoryLayout<kinfo_proc>.stride
+        guard sysctl(&mib, 4, &procs, &size, nil, 0) == 0 else { return false }
+        let found = procs.prefix(size / MemoryLayout<kinfo_proc>.stride)
+        let shell = found.first { $0.kp_proc.p_pid == pid }
+        if let shell, Int32(shell.kp_proc.p_stat) == SSTOP { return true }
+        return found.contains { $0.kp_eproc.e_ppid == pid && Int32($0.kp_proc.p_stat) == SSTOP }
+    }
+
     static func stop(_ pid: pid_t) {
+        killpg(pid, SIGCONT)   // a paused agent cannot act on SIGTERM until it runs again
         killpg(pid, SIGTERM)
         DispatchQueue.global().asyncAfter(deadline: .now() + 5) { killpg(pid, SIGKILL) }
     }

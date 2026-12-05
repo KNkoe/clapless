@@ -193,7 +193,7 @@ struct TakesView: View {
 }
 
 /// Asked in place, under the take it is about, saying exactly what goes.
-private struct DeleteQuestion: View {
+struct DeleteQuestion: View {
     let takes: [TakeRecord]
     let size: Int
     let linked: Bool

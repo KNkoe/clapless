@@ -37,6 +37,8 @@ struct ClaplessMacApp: App {
                     .keyboardShortcut("o", modifiers: .command)
                 Button("Paste Script") { delegate.prompter.show(); delegate.prompter.paste() }
                 Divider()
+                Button("Record") { delegate.model.showRecorder(extendingEditor: delegate.model.mode == .edit) }
+                Button("Edit") { delegate.model.showEditor() }
                 Button("Open Editor for Latest Take") {
                     if let take = delegate.model.takes.first { delegate.model.openEditor(take.take) }
                 }
@@ -48,23 +50,19 @@ struct ClaplessMacApp: App {
             }
         }
 
-        // One editor for each take, opened when a take stops or from the Takes list.
-        WindowGroup("Editor", id: "editor", for: String.self) { $take in
-            if let take {
-                EditorView(take: take, mac: delegate.model)
-                    .preferredColorScheme(.dark)
-                    .frame(minWidth: 1080, minHeight: 700)
-            }
+        // The editor, in place of the recorder: one take at a time.
+        Window("Editor", id: "editor") {
+            EditorRoot(mac: delegate.model)
+                .preferredColorScheme(.dark)
+                .frame(minWidth: 1080, minHeight: 700)
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(EditorView.size)
-        // Beside the main window, which floats at the right-hand edge, so it never covers the Edit button.
+        .defaultLaunchBehavior(.suppressed)
         .defaultWindowPlacement { _, context in
             let screen = context.defaultDisplay.visibleRect
-            let width = min(EditorView.size.width, max(1080, screen.width - MainView.design.width - 36))
-            let height = min(EditorView.size.height, screen.height - 24)
-            let x = max(screen.minX + 12, screen.maxX - MainView.design.width - 24 - width)
-            return WindowPlacement(CGPoint(x: x, y: screen.minY + 12), size: CGSize(width: width, height: height))
+            let size = CGSize(width: min(EditorView.size.width, screen.width - 24), height: min(EditorView.size.height, screen.height - 24))
+            return WindowPlacement(CGPoint(x: screen.midX - size.width / 2, y: screen.midY - size.height / 2), size: size)
         }
     }
 }

@@ -28,13 +28,13 @@ struct MainView: View {
         .background(Brand.ink)
         .overlay { if model.choosing { RecordChooser(model: model, audio: prompter.audio).transition(.opacity) } }
         .overlay { PairingView(model: model) }
-        .background(WindowShape(floating: floating, closed: { prompter.hide() }))
+        .background(WindowShape(floating: floating, hidden: model.mode == .edit, closed: { prompter.hide() }))
         .ignoresSafeArea()
         .animation(.easeOut(duration: 0.18), value: model.choosing)
-        .onChange(of: model.editorRequest) { _, take in
-            guard let take else { return }
-            model.editorRequest = nil
-            openWindow(id: "editor", value: take)
+        // Edit mode: the recorder and teleprompter step aside for the editor.
+        .onChange(of: model.editorRequest) { _, _ in
+            prompter.hide()
+            openWindow(id: "editor")
         }
     }
 
@@ -44,7 +44,7 @@ struct MainView: View {
 
     private func header(_ u: CGFloat) -> some View {
         ZStack {
-            Wordmark(size: 16 * u)
+            ModeSwitch(model: model, scale: u)
             HStack(spacing: 0) {
                 connectionButton(u)
                 Spacer()
@@ -126,11 +126,36 @@ struct MainView: View {
             .padding(18 * u)
         }
         .overlay(alignment: .bottom) { warnings(u).padding(18 * u) }
+        .overlay(alignment: .top) { extendingTag(u).padding(.top, 50 * u) }
         .overlay { if showTakes { TakesView(model: model) } }
         .overlay(Rectangle().strokeBorder(recording ? (model.recordingPaused ? Brand.amber : Brand.red) : .clear, lineWidth: 2))
         .overlay(alignment: .top) { Rule().opacity(recording ? 0 : 1) }
         .overlay(alignment: .bottom) { Rule().opacity(recording ? 0 : 1) }
         .clipped()
+    }
+
+    /// Back from the editor: the next take is added to that video, unless this is let go.
+    @ViewBuilder private func extendingTag(_ u: CGFloat) -> some View {
+        if let take = model.extending, let record = model.takes.first(where: { $0.take == take }) {
+            HStack(spacing: 8 * u) {
+                Caption(text: "Adds to " + record.created.formatted(.dateTime.day().month(.abbreviated).hour().minute()),
+                        size: 9.5 * u, colour: Brand.bone)
+                if model.phase == .idle {
+                    Button { model.extending = nil } label: {
+                        Image(systemName: "xmark").font(.system(size: 8 * u, weight: .bold)).foregroundStyle(Brand.grey)
+                            .frame(width: 16 * u, height: 16 * u).contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressStyle())
+                    .help("Record a new video instead")
+                    .accessibilityLabel("Record a new video instead")
+                }
+            }
+            .padding(.leading, 10 * u).padding(.trailing, 4 * u)
+            .frame(height: 24 * u)
+            .background(Brand.ink.opacity(0.8))
+            .overlay(Rectangle().strokeBorder(Brand.amber.opacity(0.7), lineWidth: 1))
+            .help("The next take joins this video, then the editor opens again")
+        }
     }
 
     private func stateTag(_ u: CGFloat) -> some View {
@@ -402,11 +427,13 @@ private struct Waveform: View {
 /// reach when recording moves to an app elsewhere.
 private struct WindowShape: NSViewRepresentable {
     let floating: Bool
+    let hidden: Bool
     let closed: () -> Void
 
     final class Coordinator {
         var shaped = false
         var closing: NSObjectProtocol?
+        var hidden = false
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -420,6 +447,11 @@ private struct WindowShape: NSViewRepresentable {
         let coordinator = context.coordinator
         DispatchQueue.main.async {
             guard let window = view.window else { return }
+            // In edit mode the recorder is out of sight, not closed: closing it quits.
+            if hidden != coordinator.hidden {
+                coordinator.hidden = hidden
+                if hidden { window.orderOut(nil) } else { window.makeKeyAndOrderFront(nil); NSApp.activate() }
+            }
             window.level = level
             window.collectionBehavior = behaviour
             // Zooming or full screen would leave bare strips beside the picture.

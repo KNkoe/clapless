@@ -53,8 +53,15 @@ final class MacModel: ObservableObject {
     @Published private(set) var choosing = false          // asking what to record
     @Published private(set) var screenNote: String?
     @Published var lensReminded = false
-    /// A take whose editor window should open; the main window opens it and clears this.
-    @Published var editorRequest: String?
+    /// Clapless shows one thing at a time: the recorder, or the editor for one take.
+    enum Mode { case record, edit }
+    @Published private(set) var mode = Mode.record
+    /// The take in the editor.
+    @Published private(set) var editingTake: String?
+    /// In record mode after leaving the editor: the take the next recording is added to.
+    @Published var extending: String?
+    /// Goes up each time the editor should come to the front.
+    @Published private(set) var editorRequest = 0
     @Published var editorAfterTake = UserDefaults.standard.object(forKey: "editor.afterTake") as? Bool ?? true {
         didSet { UserDefaults.standard.set(editorAfterTake, forKey: "editor.afterTake") }
     }
@@ -395,7 +402,13 @@ final class MacModel: ObservableObject {
                        problem: problem, neverBegan: neverBegan)
             finishedStopping()
             // Straight into the editor, unless the take never started or Clapless is quitting.
-            if editorAfterTake, !neverBegan, then == nil { openEditor(id) }
+            // A take recorded to extend a video joins that video and goes back to its editor.
+            if !neverBegan, let target = extending, target != id, library.record(target) != nil {
+                EditorModel.model(for: target, mac: self).addPart(id)
+                if then == nil { openEditor(target) }
+            } else if editorAfterTake, !neverBegan, then == nil {
+                openEditor(id)
+            }
         }
     }
 
@@ -484,7 +497,22 @@ final class MacModel: ObservableObject {
 
     func openEditor(_ take: String) {
         guard library.record(take) != nil else { return }
-        editorRequest = take
+        editingTake = take
+        extending = nil
+        mode = .edit
+        editorRequest += 1
+    }
+
+    /// Back to the editor, on the take it showed last (or the latest).
+    func showEditor() {
+        guard phase == .idle, let take = editingTake.flatMap({ library.record($0) != nil ? $0 : nil }) ?? takes.first?.take else { return }
+        openEditor(take)
+    }
+
+    /// To the recorder. From the editor, what is recorded next is added to that video.
+    func showRecorder(extendingEditor: Bool) {
+        extending = extendingEditor ? editingTake : nil
+        mode = .record
     }
 
     func reveal(_ record: TakeRecord) {
@@ -504,6 +532,13 @@ final class MacModel: ObservableObject {
         let eligible = records.filter(canDelete)
         let ids = eligible.map(\.take)
         guard !ids.isEmpty else { return }
+        // An edit of a deleted take stops; deleting the take in the editor goes back to recording.
+        for id in ids { EditorModel.forget(id) }
+        if let editing = editingTake, ids.contains(editing) {
+            editingTake = nil
+            mode = .record
+        }
+        if let extending, ids.contains(extending) { self.extending = nil }
         deleteProblem = nil
         deletingTakes.formUnion(ids)
         let skipped = records.count - eligible.count

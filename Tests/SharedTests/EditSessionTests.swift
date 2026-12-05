@@ -86,4 +86,45 @@ final class EditSessionTests: XCTestCase {
         XCTAssertEqual(EditStyle.named(after: "panel-reel").name, "Panel Reel")
         XCTAssertEqual(EditStyle.preferredSkills.first, "reel")
     }
+
+    func testActivityFollowsTheAgent() {
+        let heartbeat = #"{"type":"tool_progress","tool_name":"Bash","elapsed_time_seconds":300,"description":"Run the cut"}"#
+        XCTAssertEqual(AgentOutput.activity(heartbeat), .doing("Run the cut", elapsed: 300))
+        let use = #"{"type":"assistant","message":{"content":[{"type":"text","text":"Ok"},{"type":"tool_use","name":"Read","input":{"file_path":"/a/SKILL.md"}}]}}"#
+        XCTAssertEqual(AgentOutput.activity(use), .doing("Read SKILL.md", elapsed: nil))
+        XCTAssertEqual(AgentOutput.activity(#"{"type":"user","message":{"content":[]}}"#), .thinking)
+        XCTAssertEqual(AgentOutput.activity(#"{"type":"item.started","item":{"type":"command_execution","command":"ffmpeg"}}"#),
+                       .doing("ffmpeg", elapsed: nil))
+        XCTAssertNil(AgentOutput.activity(#"{"type":"system","subtype":"init"}"#))
+        XCTAssertNil(AgentOutput.activity("plain words"))
+        let wake = #"{"type":"user","message":{"content":[{"type":"tool_result","content":"Next wakeup scheduled for 20:42:00 (in 1248s)."}]}}"#
+        XCTAssertEqual(AgentOutput.activity(wake), .waiting(until: "20:42"))
+        XCTAssertEqual(AgentOutput.activity(#"{"type":"result","subtype":"success","result":"Waiting"}"#), .waiting(until: nil))
+        // The progress list still marks tools with an arrow.
+        XCTAssertEqual(AgentOutput.readable(use), ["Ok", "→ Read SKILL.md"])
+    }
+
+    func testNewPartsAreTheOnesNoFinishedVideoHas() {
+        var session = EditSession()
+        session.parts = ["b", "c"]
+        XCTAssertEqual(session.newParts, ["b", "c"])
+        session.runs = [.init(id: 1, started: Date(), state: .done, harness: "claude", model: "m", style: "Reel",
+                              video: "/v1.mp4", notes: "tighter", parts: ["b"])]
+        XCTAssertEqual(session.newParts, ["c"])
+        session.runs.append(.init(id: 2, started: Date(), state: .failed, harness: "claude", model: "m", style: "Reel", parts: ["b", "c"]))
+        XCTAssertEqual(session.newParts, ["c"])
+    }
+
+    func testPromptListsLaterRecordings() {
+        let prompt = EditPrompt(
+            take: "/t", tracks: [.init(name: "Camera", detail: "camera.mov")],
+            parts: [.init(folder: "/u", tracks: [.init(name: "Camera", detail: "camera.mov, 0:40")], new: true)],
+            media: [], notes: "", style: .named(after: "reel"), skillFile: nil,
+            comments: [.init(video: "/u/camera.mov", start: 3, text: "cut the cough")],
+            revisionOf: "/v1.mp4", project: "/p", result: "/r.json")
+        let text = prompt.text(slashCommand: false)
+        XCTAssertTrue(text.contains("- Recording 2, in /u (new: add it to the video):"))
+        XCTAssertTrue(text.contains("  - Camera: camera.mov, 0:40"))
+        XCTAssertTrue(text.contains("on recording 2's camera.mov: cut the cough"))
+    }
 }

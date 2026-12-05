@@ -31,6 +31,8 @@ struct EditSession: Codable, Equatable {
         var project: String?
         var summary: String?
         var problem: String?
+        var notes: String?         // what the creator wrote for this run
+        var parts: [String]?       // the recordings added to the take that this run was given
     }
 
     var notes = ""
@@ -38,6 +40,7 @@ struct EditSession: Codable, Equatable {
     var harness: String?
     var model: String?
     var media: [String] = []       // file names in edit/media
+    var parts: [String] = []       // takes recorded afterwards to extend this video, in order
     var comments: [Comment] = []
     var runs: [Run] = []
     var queued = false             // edit as soon as the take is ready
@@ -52,6 +55,7 @@ struct EditSession: Codable, Equatable {
         harness = try c.decodeIfPresent(String.self, forKey: .harness)
         model = try c.decodeIfPresent(String.self, forKey: .model)
         media = try c.decodeIfPresent([String].self, forKey: .media) ?? []
+        parts = try c.decodeIfPresent([String].self, forKey: .parts) ?? []
         comments = try c.decodeIfPresent([Comment].self, forKey: .comments) ?? []
         runs = try c.decodeIfPresent([Run].self, forKey: .runs) ?? []
         queued = try c.decodeIfPresent(Bool.self, forKey: .queued) ?? false
@@ -63,6 +67,11 @@ struct EditSession: Codable, Equatable {
     var running: Run? { runs.last { $0.state == .running } }
     /// Comments not yet handed to an agent.
     var open: [Comment] { comments.filter { $0.sentIn == nil } }
+    /// Recordings added since the last finished video, so not in any video yet.
+    var newParts: [String] {
+        let used = Set(runs.filter { $0.state == .done }.flatMap { $0.parts ?? [] })
+        return parts.filter { !used.contains($0) }
+    }
 
     static func load(_ file: URL) -> EditSession {
         guard let data = try? Data(contentsOf: file) else { return EditSession() }
@@ -162,7 +171,7 @@ enum AgentOutput {
         if let message = json["message"] as? [String: Any], let parts = message["content"] as? [[String: Any]] {
             for part in parts {
                 if part["type"] as? String == "text", let text = part["text"] as? String { found.append(text) }
-                if part["type"] as? String == "tool_use" { found.append(tool(part["name"] as? String, part["input"])) }
+                if part["type"] as? String == "tool_use" { found.append("→ " + tool(part["name"] as? String, part["input"])) }
             }
             return found.compactMap(tidy)
         }
@@ -179,7 +188,7 @@ enum AgentOutput {
                     found.append(item["text"] as? String ?? "")
                 }
             case "command_execution":
-                if json["type"] as? String == "item.started" { found.append(tool("Bash", ["command": item["command"] ?? ""])) }
+                if json["type"] as? String == "item.started" { found.append("→ " + tool("Bash", ["command": item["command"] ?? ""])) }
             default: break
             }
             return found.compactMap(tidy)
@@ -192,21 +201,72 @@ enum AgentOutput {
         if let part = json["part"] as? [String: Any] {
             if json["type"] as? String == "text", let text = part["text"] as? String { found.append(text) }
             if json["type"] as? String == "tool_use" {
-                found.append(tool(part["tool"] as? String, (part["state"] as? [String: Any])?["input"]))
+                found.append("→ " + tool(part["tool"] as? String, (part["state"] as? [String: Any])?["input"]))
             }
             return found.compactMap(tidy)
         }
         return []
     }
 
-    private static func tool(_ name: String?, _ input: Any?) -> String {
+    /// What a tool call is doing, in a few words.
+    static func tool(_ name: String?, _ input: Any?) -> String {
         let input = input as? [String: Any] ?? [:]
-        if let description = input["description"] as? String, !description.isEmpty { return "→ \(description)" }
-        if let command = input["command"] as? String { return "→ \(command)" }
+        if let description = input["description"] as? String, !description.isEmpty { return description }
+        if let command = input["command"] as? String { return command }
         if let path = (input["file_path"] ?? input["filePath"] ?? input["path"]) as? String {
-            return "→ \(name ?? "Tool") \((path as NSString).lastPathComponent)"
+            return "\(name ?? "Tool") \((path as NSString).lastPathComponent)"
         }
-        return "→ \(name ?? "Tool")"
+        return name ?? "Tool"
+    }
+
+    /// What the agent is busy with, from one line of its output.
+    enum Activity: Equatable {
+        case doing(String, elapsed: Double?)   // running a tool; how long it has run, when the line says
+        case thinking                          // between tools: reading results, deciding, writing
+        case waiting(until: String?)           // turn ended while work runs in the background; wakes at "20:42"
+    }
+
+    static func activity(_ line: String) -> Activity? {
+        guard let data = line.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let type = json["type"] as? String
+        // Claude Code
+        if type == "tool_progress" {
+            let what = (json["description"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (json["tool_name"] as? String ?? "Tool")
+            return .doing(clip(what), elapsed: json["elapsed_time_seconds"] as? Double)
+        }
+        if type == "assistant", let message = json["message"] as? [String: Any],
+           let parts = message["content"] as? [[String: Any]] {
+            if let use = parts.last(where: { $0["type"] as? String == "tool_use" }) {
+                return .doing(clip(tool(use["name"] as? String, use["input"])), elapsed: nil)
+            }
+            return .thinking
+        }
+        if type == "user" {
+            // Claude Code's ScheduleWakeup answers "Next wakeup scheduled for 20:42:00 ...".
+            if let range = line.range(of: #"Next wakeup scheduled for \d{1,2}:\d{2}"#, options: .regularExpression) {
+                return .waiting(until: String(line[range].split(separator: " ").last ?? ""))
+            }
+            return .thinking
+        }
+        // The turn is over, yet the agent is still running: it waits for background work or a wake-up.
+        if type == "result" { return .waiting(until: nil) }
+        // Codex
+        if let item = json["item"] as? [String: Any] {
+            if type == "item.started", item["type"] as? String == "command_execution" {
+                return .doing(clip(tool("Bash", ["command": item["command"] ?? ""])), elapsed: nil)
+            }
+            if type == "item.completed" { return .thinking }
+            return nil
+        }
+        // OpenCode
+        if let part = json["part"] as? [String: Any] {
+            if type == "tool_use" {
+                return .doing(clip(tool(part["tool"] as? String, (part["state"] as? [String: Any])?["input"])), elapsed: nil)
+            }
+            return .thinking
+        }
+        return nil
     }
 
     private static func tidy(_ text: String) -> String? {
@@ -224,8 +284,11 @@ enum AgentOutput {
 struct EditPrompt {
     struct Track { var name: String; var detail: String }
 
+    struct Part { var folder: String; var tracks: [Track]; var new: Bool }
+
     var take: String               // the take folder
     var tracks: [Track]
+    var parts: [Part] = []         // recorded afterwards, to follow the take
     var media: [String]            // absolute paths
     var notes: String
     var style: EditStyle
@@ -251,6 +314,15 @@ struct EditPrompt {
         lines.append("")
         lines.append("The take holds:")
         lines += tracks.map { "- \($0.name): \($0.detail)" }
+        if !parts.isEmpty {
+            lines.append("")
+            lines.append("More was recorded for this video afterwards. It follows the take, in this order:")
+            for (index, part) in parts.enumerated() {
+                lines.append("- Recording \(index + 2), in \(part.folder)"
+                    + (part.new && revisionOf != nil ? " (new: add it to the video)" : "") + ":")
+                lines += part.tracks.map { "  - \($0.name): \($0.detail)" }
+            }
+        }
         if !media.isEmpty {
             lines.append("")
             lines.append("Media added for this video (use them as the skill says to use assets):")
@@ -272,8 +344,10 @@ struct EditPrompt {
             lines.append("Comments on the timeline (minutes:seconds):")
             for comment in comments.sorted(by: { $0.start < $1.start }) {
                 let file = (comment.video as NSString).lastPathComponent
+                let part = parts.firstIndex { comment.video.hasPrefix($0.folder + "/") }
                 let on = comment.video == "source" ? "the raw take"
-                    : comment.video.hasPrefix(take + "/") ? "the raw take's \(file)" : file
+                    : comment.video.hasPrefix(take + "/") ? "the raw take's \(file)"
+                    : part.map { "recording \($0 + 2)'s \(file)" } ?? file
                 lines.append("- \(comment.span) on \(on): \(comment.text)")
             }
         }
