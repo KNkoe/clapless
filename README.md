@@ -10,7 +10,7 @@ finished vertical videos.
 **State:** early. Camera, screen and microphone takes with verified transfer and sound
 matching have worked on one set-up (an M1 Pro Mac and one iPhone). Recording a single app's
 window is new: it builds and its sums are tested, but it has not been tried in a real take.
-Editing inside the app is not built yet.
+Editing inside the app is new: it hands the take to a command-line agent and a video skill.
 
 ## You need
 
@@ -42,6 +42,31 @@ next time it connects if it is away.
 
 Record only people who have agreed to it, and check what is on your screen before you share
 a take.
+
+## Editor
+
+When a take stops, its editor opens (switch this off under **Take → Open Editor After Each Take**;
+**Edit** in the Takes list, ⇧⌘E or `scripts/clapless edit [TAKE]` open it later).
+
+- **Left:** what the take holds (camera, screen, sound, how they lined up) and media you add. Drop
+  pictures, clips or sound on it, or use **Add**. They are copied into `<take>/edit/media/`.
+- **Middle:** the camera, the screen and every finished version. **Play** (⌘P) hides everything
+  else; click, Space or Esc to come back.
+- **Bottom:** the video's frames. Click for a moment or drag across a stretch, then write a comment.
+- **Right:** the style, the agent and model, notes for the agent, comments, and **Edit** (⌘E).
+
+A style is a skill that edits whole videos (with anything you want added to it). The first one found
+of `reel` and `panel-reel` is the default; **Add a style…** adds more. Agents found on your PATH are
+offered: Claude Code (Sonnet 5.5 by default), Codex and OpenCode, with their models, and Ollama
+models under "On this Mac". The last choice is remembered.
+
+**Edit** starts the agent in the background, unattended and with your own user's rights (it does
+not stop to ask permission for each command), in `~/Movies/Reels`. It never stops to ask questions:
+what it would have asked goes in its summary. It carries on if you close the window or quit
+Clapless, and you are notified when the video is ready. A take still arriving or still being lined
+up waits, then starts by itself. After a video is ready, **Revise** sends your new comments and
+notes to the same project as a new version. Each run's prompt, log and result are in
+`<take>/edit/runs/<n>/`.
 
 ## Teleprompter
 

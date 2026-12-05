@@ -13,6 +13,7 @@ struct MainView: View {
     @ObservedObject var prompter: Prompter
     @AppStorage("floatOnTop") private var floating = true
     @State private var showTakes = false
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         GeometryReader { window in
@@ -30,6 +31,11 @@ struct MainView: View {
         .background(WindowShape(floating: floating, closed: { prompter.hide() }))
         .ignoresSafeArea()
         .animation(.easeOut(duration: 0.18), value: model.choosing)
+        .onChange(of: model.editorRequest) { _, take in
+            guard let take else { return }
+            model.editorRequest = nil
+            openWindow(id: "editor", value: take)
+        }
     }
 
     private var recording: Bool { model.phase == .recording || model.phase == .stopping }

@@ -5,6 +5,7 @@
   clapless start               start a take without asking, with the last screen choice
   clapless stop                stop it (returns once the microphone file is saved)
   clapless takes               recent takes and how far each transfer is
+  clapless edit [TAKE]         open the editor for a take (the latest if none is named)
   clapless disconnect          stop the iPhone and let it close (after any transfer)
   clapless connect             link to the iPhone again
   clapless mic NAME            choose the Mac microphone by part of its name
@@ -32,7 +33,7 @@ import json, os, socket, subprocess, sys, time
 
 SOCKET = os.path.expanduser("~/Library/Application Support/Clapless/control.sock")
 APP = os.path.expanduser("~/Applications/Clapless.app")
-COMMANDS = {"status", "start", "stop", "pause", "resume", "takes", "mic", "lens", "light", "disconnect", "connect", "speedtest", "direct", "screen", "apps", "sync", "prompter"}
+COMMANDS = {"status", "start", "stop", "pause", "resume", "takes", "edit", "mic", "lens", "light", "disconnect", "connect", "speedtest", "direct", "screen", "apps", "sync", "prompter"}
 
 
 def connect():

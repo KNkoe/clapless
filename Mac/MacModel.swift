@@ -53,6 +53,11 @@ final class MacModel: ObservableObject {
     @Published private(set) var choosing = false          // asking what to record
     @Published private(set) var screenNote: String?
     @Published var lensReminded = false
+    /// A take whose editor window should open; the main window opens it and clears this.
+    @Published var editorRequest: String?
+    @Published var editorAfterTake = UserDefaults.standard.object(forKey: "editor.afterTake") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(editorAfterTake, forKey: "editor.afterTake") }
+    }
     @Published private(set) var lensThanks = false
     private var previewAges: [(at: Date, age: Double)] = []
     private let screen = ScreenRecorder()
@@ -389,6 +394,8 @@ final class MacModel: ObservableObject {
             await save(id, microphone: micDone, screen: screenDone, source: recorded,
                        problem: problem, neverBegan: neverBegan)
             finishedStopping()
+            // Straight into the editor, unless the take never started or Clapless is quitting.
+            if editorAfterTake, !neverBegan, then == nil { openEditor(id) }
         }
     }
 
@@ -471,6 +478,13 @@ final class MacModel: ObservableObject {
             n += 1
         }
         return id
+    }
+
+    func takeFolder(_ take: String) -> URL { library.folder(take) }
+
+    func openEditor(_ take: String) {
+        guard library.record(take) != nil else { return }
+        editorRequest = take
     }
 
     func reveal(_ record: TakeRecord) {
@@ -749,6 +763,11 @@ final class MacModel: ObservableObject {
             }
         case "takes":
             ok(["takes": takes.prefix(20).map { describe($0) }])
+        case "edit":
+            guard let take = argument ?? takes.first?.take, library.record(take) != nil else { return no("No such take.") }
+            NSApp.activate()
+            openEditor(take)
+            ok(["take": take, "folder": library.folder(take).path])
         case "mic":
             guard phase == .idle else { return no("Not during a take.") }
             if argument?.lowercased() == "default" {

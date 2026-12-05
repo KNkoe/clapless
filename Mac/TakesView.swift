@@ -133,6 +133,7 @@ struct TakesView: View {
                                     asking = []
                                 },
                                 reveal: { model.reveal(take) },
+                                edit: { model.openEditor(take.take) },
                                 askDelete: { asking = asking == [take.take] ? [] : [take.take] })
                         Rule()
                     }
@@ -251,6 +252,7 @@ private struct TakeRow: View {
     let selected: Bool
     let toggleSelection: () -> Void
     let reveal: () -> Void
+    let edit: () -> Void
     let askDelete: () -> Void
 
     var body: some View {
@@ -274,6 +276,17 @@ private struct TakeRow: View {
                 Spacer()
                 if let fraction = summary.fraction, summary.progress?.recording == false {
                     Text("\(Int(fraction * 100))%").font(Brand.digits(13, 700)).foregroundStyle(Brand.bone)
+                }
+                if !selecting && summary.take.status != .recording {
+                    Button(action: edit) {
+                        Caption(text: "Edit", colour: Brand.ink)
+                            .padding(.horizontal, 10)
+                            .frame(height: 24)
+                            .background(Brand.bone)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressStyle())
+                    .help("Open this take in the editor (⇧⌘E opens the latest)")
                 }
                 if summary.finished && !selecting {
                     Button(action: reveal) {

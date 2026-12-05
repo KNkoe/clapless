@@ -1,0 +1,89 @@
+import XCTest
+@testable import ClaplessKit
+
+final class EditSessionTests: XCTestCase {
+    func testSessionSurvivesASaveAndAnOlderFile() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("edit-\(UUID().uuidString)/session.json")
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        var session = EditSession()
+        session.notes = "Keep the joke"
+        session.comments = [.init(video: "source", start: 3, end: 7.5, text: "Cut this", created: Date(timeIntervalSince1970: 9))]
+        session.runs = [.init(id: 1, started: Date(timeIntervalSince1970: 0), state: .done, harness: "claude",
+                              model: "claude-sonnet-5-5", style: "reel", video: "/v1.mp4")]
+        try session.save(file)
+        XCTAssertEqual(EditSession.load(file), session)
+        XCTAssertEqual(EditSession.load(file).videos, ["/v1.mp4"])
+
+        try Data(#"{"notes":"old"}"#.utf8).write(to: file)
+        let old = EditSession.load(file)
+        XCTAssertEqual(old.notes, "old")
+        XCTAssertTrue(old.comments.isEmpty)
+        XCTAssertFalse(old.queued)
+    }
+
+    func testClockWords() {
+        XCTAssertEqual(EditClock.words(0), "0:00.0")
+        XCTAssertEqual(EditClock.words(75.25), "1:15.2")
+        XCTAssertEqual(EditSession.Comment(video: "source", start: 1, end: 2, text: "").span, "0:01.0–0:02.0")
+    }
+
+    func testCommandsForEachAgent() {
+        let sonnet = AgentModel.claude[0]
+        XCTAssertEqual(sonnet.id, "claude-sonnet-5-5")
+        let claude = AgentCommand.arguments(.claude, model: sonnet, prompt: "go", folder: "/t")
+        XCTAssertEqual(Array(claude.prefix(4)), ["-p", "go", "--model", "claude-sonnet-5-5"])
+        XCTAssertTrue(claude.contains("stream-json"))
+
+        let local = AgentCommand.arguments(.codex, model: .init(id: "qwen3", name: "qwen3", local: true), prompt: "go", folder: "/t")
+        XCTAssertEqual(local.first, "exec")
+        XCTAssertTrue(local.contains("--oss"))
+        XCTAssertEqual(local.last, "go")
+        XCTAssertFalse(AgentCommand.arguments(.codex, model: .init(id: "gpt", name: "gpt"), prompt: "go", folder: "/t").contains("--oss"))
+
+        XCTAssertEqual(AgentCommand.arguments(.opencode, model: .init(id: "ollama/qwen3", name: "q"), prompt: "go", folder: "/t"),
+                       ["run", "--format", "json", "--auto", "-m", "ollama/qwen3", "go"])
+    }
+
+    func testReadableOutput() {
+        let claude = #"{"type":"assistant","message":{"content":[{"type":"text","text":"Found the take.\nIt is 3 min."},{"type":"tool_use","name":"Bash","input":{"command":"ls","description":"List takes"}}]}}"#
+        XCTAssertEqual(AgentOutput.readable(claude), ["Found the take. It is 3 min.", "→ List takes"])
+        XCTAssertEqual(AgentOutput.readable(#"{"type":"result","is_error":true,"result":"limit"}"#), ["Error: limit"])
+        XCTAssertEqual(AgentOutput.readable(#"{"type":"system","subtype":"init"}"#), [])
+
+        let codex = #"{"type":"item.completed","item":{"type":"agent_message","text":"Cutting now"}}"#
+        XCTAssertEqual(AgentOutput.readable(codex), ["Cutting now"])
+        XCTAssertEqual(AgentOutput.readable(#"{"type":"item.started","item":{"type":"command_execution","command":"ffmpeg -i a"}}"#),
+                       ["→ ffmpeg -i a"])
+
+        XCTAssertEqual(AgentOutput.readable(#"{"type":"text","part":{"text":"Hello"}}"#), ["Hello"])
+        XCTAssertEqual(AgentOutput.readable("plain words"), ["plain words"])
+        XCTAssertEqual(AgentOutput.readable("   "), [])
+    }
+
+    func testPromptCarriesEverythingAndNeverAsks() {
+        let prompt = EditPrompt(
+            take: "/m/Clapless/t1",
+            tracks: [.init(name: "Camera", detail: "3:10")],
+            media: ["/m/Clapless/t1/edit/media/logo.png"],
+            notes: "  Short please ",
+            style: EditStyle(id: "reel", name: "Reel", skill: "reel", instructions: "Blue accent"),
+            skillFile: "/s/reel/SKILL.md",
+            comments: [.init(video: "/r/v1.mp4", start: 12, end: 14, text: "Too long"),
+                       .init(video: "/m/Clapless/t1/camera.mov", start: 2, text: "False start")],
+            revisionOf: "/r/v1.mp4", project: "/r", result: "/m/Clapless/t1/edit/runs/2/result.json")
+        let text = prompt.text(slashCommand: true)
+        XCTAssertTrue(text.hasPrefix("/reel\n"))
+        XCTAssertFalse(prompt.text(slashCommand: false).hasPrefix("/"))
+        for part in ["/s/reel/SKILL.md", "logo.png", "Short please", "Blue accent", "0:12.0–0:14.0 on v1.mp4: Too long",
+                     "0:02.0 on the raw take's camera.mov: False start", "new version", "Never stop to ask", "runs/2/result.json"] {
+            XCTAssertTrue(text.contains(part), part)
+        }
+        // Sorted by time.
+        XCTAssertLessThan(text.range(of: "False start")!.lowerBound, text.range(of: "Too long")!.lowerBound)
+    }
+
+    func testStyleNamedAfterSkill() {
+        XCTAssertEqual(EditStyle.named(after: "panel-reel").name, "Panel Reel")
+        XCTAssertEqual(EditStyle.preferredSkills.first, "reel")
+    }
+}

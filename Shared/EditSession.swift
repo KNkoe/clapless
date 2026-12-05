@@ -1,0 +1,295 @@
+import Foundation
+
+/// What the editor keeps for one take, in `<take>/edit/session.json`: the notes, the chosen style and
+/// agent, the media added, the comments on the timeline and every edit run.
+struct EditSession: Codable, Equatable {
+    struct Comment: Codable, Equatable, Identifiable {
+        var id = UUID()
+        var video: String          // "source", or the path of a finished video
+        var start: Double          // seconds on that video's clock
+        var end: Double?           // nil: one moment
+        var text: String
+        var created = Date()
+        var sentIn: Int?           // the run it was handed to
+
+        var span: String {
+            end.map { "\(EditClock.words(start))–\(EditClock.words($0))" } ?? EditClock.words(start)
+        }
+    }
+
+    struct Run: Codable, Equatable, Identifiable {
+        enum State: String, Codable { case running, done, failed, stopped }
+        var id: Int
+        var started: Date
+        var finished: Date?
+        var state: State
+        var harness: String
+        var model: String
+        var style: String
+        var revisionOf: String?    // the finished video the comments were on
+        var video: String?         // the finished video this run made
+        var project: String?
+        var summary: String?
+        var problem: String?
+    }
+
+    var notes = ""
+    var styleID: String?
+    var harness: String?
+    var model: String?
+    var media: [String] = []       // file names in edit/media
+    var comments: [Comment] = []
+    var runs: [Run] = []
+    var queued = false             // edit as soon as the take is ready
+    var project: String?           // the Reels project folder, once one was made
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+        styleID = try c.decodeIfPresent(String.self, forKey: .styleID)
+        harness = try c.decodeIfPresent(String.self, forKey: .harness)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        media = try c.decodeIfPresent([String].self, forKey: .media) ?? []
+        comments = try c.decodeIfPresent([Comment].self, forKey: .comments) ?? []
+        runs = try c.decodeIfPresent([Run].self, forKey: .runs) ?? []
+        queued = try c.decodeIfPresent(Bool.self, forKey: .queued) ?? false
+        project = try c.decodeIfPresent(String.self, forKey: .project)
+    }
+
+    /// Finished videos, oldest first.
+    var videos: [String] { runs.compactMap { $0.state == .done ? $0.video : nil } }
+    var running: Run? { runs.last { $0.state == .running } }
+    /// Comments not yet handed to an agent.
+    var open: [Comment] { comments.filter { $0.sentIn == nil } }
+
+    static func load(_ file: URL) -> EditSession {
+        guard let data = try? Data(contentsOf: file) else { return EditSession() }
+        return (try? Coding.decoder.decode(EditSession.self, from: data)) ?? EditSession()
+    }
+
+    func save(_ file: URL) throws {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try TakeRecord.encoder.encode(self).write(to: file, options: .atomic)
+    }
+}
+
+enum EditClock {
+    /// 75.25 -> "1:15.2"
+    static func words(_ seconds: Double) -> String {
+        let s = max(0, seconds)
+        let whole = Int(s)
+        let tenth = Int((s - Double(whole)) * 10)
+        return "\(whole / 60):\(String(format: "%02d", whole % 60)).\(tenth)"
+    }
+}
+
+/// A look a video can be edited in: a skill that knows how, and anything to add to it.
+struct EditStyle: Codable, Equatable, Hashable, Identifiable {
+    var id: String
+    var name: String
+    var skill: String              // the skill's folder name, such as "reel"
+    var instructions = ""
+
+    /// The skills that ship a whole video workflow, best first. The first one found is the default.
+    static let preferredSkills = ["reel", "panel-reel"]
+
+    static func named(after skill: String) -> EditStyle {
+        EditStyle(id: skill, name: skill.split(separator: "-").map { $0.capitalized }.joined(separator: " "),
+                  skill: skill)
+    }
+}
+
+/// The command-line agents that can do the editing.
+enum AgentHarness: String, Codable, CaseIterable, Identifiable {
+    case claude, codex, opencode
+    var id: String { rawValue }
+
+    var name: String {
+        switch self {
+        case .claude: "Claude Code"
+        case .codex: "Codex"
+        case .opencode: "OpenCode"
+        }
+    }
+
+    var binary: String { rawValue }
+}
+
+struct AgentModel: Codable, Equatable, Hashable, Identifiable {
+    var id: String                 // what the command line is given
+    var name: String
+    var local = false              // runs on this Mac (Ollama)
+
+    /// Claude Code takes these whatever the account; the first is the default.
+    static let claude = [
+        AgentModel(id: "claude-sonnet-5-5", name: "Sonnet 5.5"),
+        AgentModel(id: "claude-opus-5-5", name: "Opus 5.5"),
+        AgentModel(id: "claude-fable-5-2", name: "Fable 5.2"),
+        AgentModel(id: "claude-haiku-5-5", name: "Haiku 5.5"),
+    ]
+}
+
+enum AgentCommand {
+    /// The arguments after the program's name.
+    static func arguments(_ harness: AgentHarness, model: AgentModel, prompt: String, folder: String) -> [String] {
+        switch harness {
+        case .claude:
+            // Unattended: nobody is there to approve each command, so it runs with the user's own rights.
+            ["-p", prompt, "--model", model.id, "--output-format", "stream-json", "--verbose",
+             "--dangerously-skip-permissions", "--add-dir", folder]
+        case .codex:
+            ["exec", "--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox",
+             "-m", model.id] + (model.local ? ["--oss", "--local-provider", "ollama"] : []) + [prompt]
+        case .opencode:
+            ["run", "--format", "json", "--auto", "-m", model.id, prompt]
+        }
+    }
+}
+
+/// Turns one line of an agent's output into a few words for the progress list, or nothing.
+enum AgentOutput {
+    static func readable(_ line: String) -> [String] {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        guard trimmed.first == "{", let data = trimmed.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return [clip(trimmed)]
+        }
+        var found: [String] = []
+        // Claude Code: {"type":"assistant","message":{"content":[{"type":"text"|"tool_use", ...}]}}
+        if let message = json["message"] as? [String: Any], let parts = message["content"] as? [[String: Any]] {
+            for part in parts {
+                if part["type"] as? String == "text", let text = part["text"] as? String { found.append(text) }
+                if part["type"] as? String == "tool_use" { found.append(tool(part["name"] as? String, part["input"])) }
+            }
+            return found.compactMap(tidy)
+        }
+        if json["type"] as? String == "result" {
+            if json["is_error"] as? Bool == true { return [clip("Error: \(json["result"] as? String ?? "the agent stopped")")] }
+            return []
+        }
+        // Codex: {"type":"item.completed","item":{"type":"agent_message","text":...}} or a command.
+        if let item = json["item"] as? [String: Any] {
+            if json["type"] as? String != "item.started" && json["type"] as? String != "item.completed" { return [] }
+            switch item["type"] as? String {
+            case "agent_message", "reasoning":
+                if json["type"] as? String == "item.completed", item["type"] as? String == "agent_message" {
+                    found.append(item["text"] as? String ?? "")
+                }
+            case "command_execution":
+                if json["type"] as? String == "item.started" { found.append(tool("Bash", ["command": item["command"] ?? ""])) }
+            default: break
+            }
+            return found.compactMap(tidy)
+        }
+        if json["type"] as? String == "error" || json["type"] as? String == "turn.failed" {
+            let message = (json["message"] as? String) ?? ((json["error"] as? [String: Any])?["message"] as? String)
+            return [clip("Error: \(message ?? "the agent stopped")")]
+        }
+        // OpenCode: {"type":"text","part":{"text":...}} or {"type":"tool_use","part":{"tool":..,"state":{"input":..}}}
+        if let part = json["part"] as? [String: Any] {
+            if json["type"] as? String == "text", let text = part["text"] as? String { found.append(text) }
+            if json["type"] as? String == "tool_use" {
+                found.append(tool(part["tool"] as? String, (part["state"] as? [String: Any])?["input"]))
+            }
+            return found.compactMap(tidy)
+        }
+        return []
+    }
+
+    private static func tool(_ name: String?, _ input: Any?) -> String {
+        let input = input as? [String: Any] ?? [:]
+        if let description = input["description"] as? String, !description.isEmpty { return "→ \(description)" }
+        if let command = input["command"] as? String { return "→ \(command)" }
+        if let path = (input["file_path"] ?? input["filePath"] ?? input["path"]) as? String {
+            return "→ \(name ?? "Tool") \((path as NSString).lastPathComponent)"
+        }
+        return "→ \(name ?? "Tool")"
+    }
+
+    private static func tidy(_ text: String) -> String? {
+        let line = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }.joined(separator: " ")
+        return line.isEmpty ? nil : clip(line)
+    }
+
+    private static func clip(_ text: String) -> String {
+        text.count > 400 ? String(text.prefix(399)) + "…" : text
+    }
+}
+
+/// The instructions an edit run starts with.
+struct EditPrompt {
+    struct Track { var name: String; var detail: String }
+
+    var take: String               // the take folder
+    var tracks: [Track]
+    var media: [String]            // absolute paths
+    var notes: String
+    var style: EditStyle
+    var skillFile: String?         // the skill's SKILL.md, when it was found
+    var comments: [EditSession.Comment]
+    var revisionOf: String?        // a finished video to change
+    var project: String?           // the Reels project it is in
+    var result: String             // where to write the result
+
+    func text(slashCommand: Bool) -> String {
+        var lines: [String] = []
+        if slashCommand { lines.append("/\(style.skill)") ; lines.append("") }
+        let how = skillFile.map { "Use the `\(style.skill)` skill: read \($0) first and follow its workflow." }
+            ?? "Use the `\(style.skill)` skill and follow its workflow."
+        lines.append(how)
+        lines.append("")
+        if let revisionOf {
+            lines.append("Change the finished video \(revisionOf) as the comments below ask. Carry on in its project"
+                + (project.map { " (\($0))" } ?? "") + " and deliver the change as a new version.")
+        } else {
+            lines.append("Edit the Clapless take in \(take) into a finished video.")
+        }
+        lines.append("")
+        lines.append("The take holds:")
+        lines += tracks.map { "- \($0.name): \($0.detail)" }
+        if !media.isEmpty {
+            lines.append("")
+            lines.append("Media added for this video (use them as the skill says to use assets):")
+            lines += media.map { "- \($0)" }
+        }
+        if !style.instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lines.append("")
+            lines.append("Style \"\(style.name)\" adds:")
+            lines.append(style.instructions.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        let notes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !notes.isEmpty {
+            lines.append("")
+            lines.append("From the creator:")
+            lines.append(notes)
+        }
+        if !comments.isEmpty {
+            lines.append("")
+            lines.append("Comments on the timeline (minutes:seconds):")
+            for comment in comments.sorted(by: { $0.start < $1.start }) {
+                let file = (comment.video as NSString).lastPathComponent
+                let on = comment.video == "source" ? "the raw take"
+                    : comment.video.hasPrefix(take + "/") ? "the raw take's \(file)" : file
+                lines.append("- \(comment.span) on \(on): \(comment.text)")
+            }
+        }
+        lines.append("")
+        lines.append("""
+        You were started by the Clapless editor and run unattended: nobody can answer a question. \
+        Never stop to ask. Where the workflow says to ask, choose the safest sensible option, carry on, \
+        and list what you would have asked in the summary. Never post or upload anything.
+        """)
+        lines.append("")
+        lines.append("""
+        When the video is delivered, write this JSON to \(result):
+        {"video": "<absolute path of the finished video>", "project": "<absolute path of the project folder>", \
+        "summary": "<what you did, what you chose, what you could not check, in a few short sentences>"}
+        If you cannot finish, write {"problem": "<why, in one sentence>"} there instead.
+        """)
+        return lines.joined(separator: "\n")
+    }
+}
