@@ -42,7 +42,7 @@ struct Placeholder: View {
 }
 
 /// The head, or the shoulders and neck, on a frame 100 wide and 178 tall.
-private struct Bust: Shape {
+struct Bust: Shape {
     let head: Bool
 
     func path(in rect: CGRect) -> Path {

@@ -78,6 +78,7 @@ final class MacModel: ObservableObject {
     private var freeCheckedAt = Date.distantPast
 
     let mic = MicMonitor()
+    let guide = PositionGuide()
     private let client = PhoneClient()
     private let library = TakeLibrary()
     private lazy var downloader = Downloader(library: library, client: client)
@@ -104,6 +105,7 @@ final class MacModel: ObservableObject {
             MainActor.assumeIsolated {
                 self?.preview = NSImage(data: data)
                 self?.previewAt = Date()
+                self?.guide.preview(data)
                 if let age { self?.previewAges.append((Date(), age)) }
                 self?.previewAges.removeAll { Date().timeIntervalSince($0.at) > 3 }
             }
@@ -696,6 +698,8 @@ final class MacModel: ObservableObject {
         case .exposure(let iso, let seconds):
             status?.iso = iso
             status?.shutterSeconds = seconds
+        case .tilt(let roll, let pitch):
+            guide.received(Tilt(roll: roll, pitch: pitch))
         case .level(let db):
             phoneLevel = db
             if phase == .recording {
@@ -745,6 +749,8 @@ final class MacModel: ObservableObject {
         }
         // A frozen picture must not look live.
         if preview != nil, Date().timeIntervalSince(previewAt) > 3 { preview = nil }
+        guide.tick(live: linked && preview != nil && phase == .idle && !choosing && pairingPhase == nil,
+                   phoneSendsTilt: status.map { $0.tiltSupported == true } ?? true)
         objectWillChange.send()   // free space and the microphone state feed the Start button
     }
 
@@ -933,6 +939,7 @@ final class MacModel: ObservableObject {
             "screen": ["on": recordScreen, "allowed": screenAllowed, "display": orNull(chosenDisplay?.name),
                        "app": orNull(screenApp?.name)],
             "canStart": blocker == nil && phase == .idle, "blocker": orNull(blocker), "warnings": warnings,
+            "framing": guide.summary,
         ]
     }
 

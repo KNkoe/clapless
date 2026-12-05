@@ -11,6 +11,7 @@ struct MainView: View {
     @ObservedObject var model: MacModel
     @ObservedObject var mic: MicMonitor
     @ObservedObject var prompter: Prompter
+    @ObservedObject var guide: PositionGuide
     @AppStorage("floatOnTop") private var floating = true
     @State private var showTakes = false
     @Environment(\.openWindow) private var openWindow
@@ -39,6 +40,9 @@ struct MainView: View {
     }
 
     private var recording: Bool { model.phase == .recording || model.phase == .stopping }
+
+    /// Whether the guide is on the picture. Asked of the phase here too, so it goes the moment a take starts.
+    private var guiding: Bool { guide.showing && model.phase == .idle && !showTakes }
 
     // MARK: - Title strip
 
@@ -112,6 +116,9 @@ struct MainView: View {
                             : model.pairedName == nil ? "To pair, open Clapless on your iPhone"
                             : "Open Clapless on your iPhone")
             }
+            if guiding {
+                GuideOverlay(target: guide.target, level: guide.verdict == .tip(.leaning) ? guide.tilt : nil)
+            }
             CornerMarks(length: 14 * u)
                 .stroke(Brand.bone.opacity(0.55), lineWidth: 1)
                 .padding(10 * u)
@@ -122,10 +129,17 @@ struct MainView: View {
             VStack(alignment: .trailing, spacing: 8 * u) {
                 lensTag(u)
                 torchTag(u)
+                guideTag(u)
             }
             .padding(18 * u)
         }
-        .overlay(alignment: .bottom) { warnings(u).padding(18 * u) }
+        .overlay(alignment: .bottom) {
+            VStack(alignment: .trailing, spacing: 8 * u) {
+                if guiding { GuideControls(guide: guide).environment(\.unit, u) }
+                warnings(u).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(18 * u)
+        }
         .overlay(alignment: .top) { extendingTag(u).padding(.top, 50 * u) }
         .overlay { if showTakes { TakesView(model: model) } }
         .overlay(Rectangle().strokeBorder(recording ? (model.recordingPaused ? Brand.amber : Brand.red) : .clear, lineWidth: 2))
@@ -240,30 +254,81 @@ struct MainView: View {
         }
     }
 
-    /// The only things allowed over the picture while it is being framed.
+    /// The grid, the target and the position tips, on or off.
+    @ViewBuilder private func guideTag(_ u: CGFloat) -> some View {
+        if !recording {
+            let on = guide.enabled
+            Button { guide.toggle() } label: {
+                HStack(spacing: 7 * u) {
+                    Image(systemName: "grid").font(.system(size: 10 * u, weight: .semibold))
+                    Caption(text: on ? "Guide" : "Guide Off", size: 10.5 * u, colour: on ? Brand.ink : Brand.bone)
+                }
+                .foregroundStyle(on ? Brand.ink : Brand.bone)
+                .padding(.horizontal, 9 * u)
+                .frame(height: 26 * u)
+                .background(on ? Brand.bone : Brand.ink.opacity(0.72))
+                .overlay(Rectangle().strokeBorder(Brand.rule, lineWidth: 1))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressStyle())
+            .help(on ? "Hide the position guide (⌘G)" : "Show the position guide (⌘G)")
+            .accessibilityLabel("Position guide")
+            .accessibilityValue(on ? "On" : "Off")
+        }
+    }
+
+    /// The only things allowed over the picture while it is being framed. The position has a row of
+    /// its own at the bottom, so other warnings can never hide it.
     @ViewBuilder private func warnings(_ u: CGFloat) -> some View {
         let all = model.warnings
-        if !all.isEmpty {
+        let verdict = guiding ? guide.verdict : .waiting
+        let tip: String? = if case .tip(let found) = verdict { found.text } else { nil }
+        if !all.isEmpty || tip != nil {
             VStack(spacing: 0) {
                 ForEach(Array(all.prefix(2).enumerated()), id: \.element) { index, text in
                     if index > 0 { Rule() }
-                    HStack(alignment: .firstTextBaseline, spacing: 8 * u) {
-                        Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 9 * u))
-                            .foregroundStyle(Brand.amber)
-                        Text(text).font(Brand.font(11.5 * u, 600)).foregroundStyle(Brand.bone)
-                        Spacer(minLength: 0)
-                        if index == 1, all.count > 2 {
-                            Text("+\(all.count - 2)").font(Brand.digits(11 * u, 600)).foregroundStyle(Brand.grey)
-                        }
-                    }
-                    .padding(.horizontal, 10 * u)
-                    .padding(.vertical, 6 * u)
+                    warningRow(text, more: index == 1 ? all.count - 2 : 0, u)
+                }
+                if let tip {
+                    if !all.isEmpty { Rule() }
+                    warningRow(tip, more: 0, u)
+                } else if verdict == .good {
+                    Rule()
+                    positionGood(u).frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             .background(Brand.ink.opacity(0.84))
             .overlay(Rectangle().strokeBorder(Brand.amber.opacity(0.7), lineWidth: 1))
-            .help(all.joined(separator: "\n"))
+            .help((all + [tip].compactMap { $0 }).joined(separator: "\n"))
+        } else if verdict == .good {
+            positionGood(u)
+                .background(Brand.ink.opacity(0.72))
+                .overlay(Rectangle().strokeBorder(Brand.rule, lineWidth: 1))
         }
+    }
+
+    private func warningRow(_ text: String, more: Int, _ u: CGFloat) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8 * u) {
+            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 9 * u))
+                .foregroundStyle(Brand.amber)
+            Text(text).font(Brand.font(11.5 * u, 600)).foregroundStyle(Brand.bone)
+            Spacer(minLength: 0)
+            if more > 0 {
+                Text("+\(more)").font(Brand.digits(11 * u, 600)).foregroundStyle(Brand.grey)
+            }
+        }
+        .padding(.horizontal, 10 * u)
+        .padding(.vertical, 6 * u)
+    }
+
+    private func positionGood(_ u: CGFloat) -> some View {
+        HStack(spacing: 7 * u) {
+            Rectangle().fill(Brand.green).frame(width: 7 * u, height: 7 * u)
+            Caption(text: "Position good", size: 10.5 * u, colour: Brand.bone)
+        }
+        .padding(.horizontal, 10 * u)
+        .padding(.vertical, 6 * u)
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: - The deck: inputs, record, and one line of news

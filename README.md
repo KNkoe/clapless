@@ -45,15 +45,21 @@ a take.
 
 ## Editor
 
-When a take stops, its editor opens (switch this off under **Take → Open Editor After Each Take**;
-**Edit** in the Takes list, ⇧⌘E or `scripts/clapless edit [TAKE]` open it later).
+Clapless shows one thing at a time: the recorder or the editor. **Record | Edit** at the top middle
+of each switches (⌘1, ⌘2). When a take stops, its editor opens (switch this off under **Take → Open
+Editor After Each Take**; **Edit** in the Takes list, ⇧⌘E or `scripts/clapless edit [TAKE]` open it
+later).
 
-- **Left:** what the take holds (camera, screen, sound, how they lined up) and media you add. Drop
-  pictures, clips or sound on it, or use **Add**. They are copied into `<take>/edit/media/`.
 - **Middle:** the camera, the screen and every finished version. **Play** (⌘P) hides everything
   else; click, Space or Esc to come back.
 - **Bottom:** the video's frames. Click for a moment or drag across a stretch, then write a comment.
-- **Right:** the style, the agent and model, notes for the agent, comments, and **Edit** (⌘E).
+- **Right, Edit tab:** the style, agent and model behind one menu, notes for the agent, comments and
+  **Edit** (⌘E). While it edits, a spinner and what the agent is doing now.
+- **Take tab:** what the take holds, media you add (drop it on the panel; it is copied into
+  `<take>/edit/media/`), **Record more…** to carry the video on with another take, and **Delete take…**.
+- **History tab:** every edit, its summary, project folder and log.
+- **Library** (⌘L) lists every take, to open or delete one. Deleting the take in the editor stops its
+  edit and goes back to recording.
 
 A style is a skill that edits whole videos (with anything you want added to it). The first one found
 of `reel` and `panel-reel` is the default; **Add a style…** adds more. Agents found on your PATH are
@@ -67,6 +73,20 @@ Clapless, and you are notified when the video is ready. A take still arriving or
 up waits, then starts by itself. After a video is ready, **Revise** sends your new comments and
 notes to the same project as a new version. Each run's prompt, log and result are in
 `<take>/edit/runs/<n>/`.
+
+## Framing guide
+
+Over the live picture, the Mac window draws rule of thirds lines, an eye line and a faint head
+outline showing where your face should be. The Mac finds your face in the preview (nothing is sent
+anywhere and no picture is kept), the iPhone says how it is held, and one tip at a time tells you
+what to fix: straighten or aim the phone, move closer or back, move left or right, raise or lower
+the phone. **Position good** means you are there.
+
+- **Guide** on the picture, or ⌘G, turns the lines and tips on and off.
+- The **Default** position is face in the middle with your eyes about a third from the top. Set up
+  a shot you like and press **Save position** to keep your own; **Default | Mine** switches.
+- The guide goes while a take is recording and is never in your files. It never stops a take.
+- Tilt tips need the iPhone app from the same version; an older one still gets the face tips.
 
 ## Teleprompter
 
@@ -175,7 +195,7 @@ app once per session and leave it on screen.
 ## Tests
 
 `swift test` covers pairing, the encrypted link, segments, checksums, the camera, microphone
-and screen files, the pre-take warnings and the teleprompter's script reading and speed, using
+and screen files, the pre-take warnings, the framing guide's rules and the teleprompter's script reading and speed, using
 made-up pictures, sound and text.
 
 ## Contributing

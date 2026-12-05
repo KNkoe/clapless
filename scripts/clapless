@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Drive Clapless on this Mac from the command line.
 
-  clapless status              link, camera, microphone and anything blocking a take
+  clapless status              link, camera, microphone, position guide and anything blocking a take
   clapless start               start a take without asking, with the last screen choice
   clapless stop                stop it (returns once the microphone file is saved)
   clapless takes               recent takes and how far each transfer is
