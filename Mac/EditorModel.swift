@@ -327,12 +327,14 @@ final class EditorModel: ObservableObject {
         let prompt = EditPrompt(
             take: self.folder.path, tracks: tracks, parts: promptParts, media: media.map(\.path), notes: notes, style: style,
             skillFile: AgentCatalog.skillFile(style.skill)?.path, comments: comments, revisionOf: revising,
-            project: session.project, result: folder.appendingPathComponent("result.json").path)
+            project: session.project, result: folder.appendingPathComponent("result.json").path,
+            background: session.background)
         let text = prompt.text(slashCommand: harness == .claude)
         let reels = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies/Reels")
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: reels, withIntermediateDirectories: true)
+            try prompt.prepareBackground(script: Bundle.main.url(forResource: "LiveStudio", withExtension: "py"))
             try text.write(to: folder.appendingPathComponent("prompt.txt"), atomically: true, encoding: .utf8)
             let pid = try AgentProcess.start(binary: found.binary,
                                              arguments: AgentCommand.arguments(harness, model: model, prompt: text,

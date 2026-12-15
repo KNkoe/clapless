@@ -43,6 +43,13 @@ struct EditSession: Codable, Equatable {
     }
 
     var notes = ""
+    enum Background: String, Codable, CaseIterable {
+        case automatic = "Style default"
+        case studio = "Live Studio"
+        case camera = "Original camera"
+    }
+
+    var background: Background = .automatic
     var styleID: String?
     var harness: String?
     var model: String?
@@ -58,6 +65,9 @@ struct EditSession: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+        let savedBackground = try c.decodeIfPresent(String.self, forKey: .background)
+        background = savedBackground == "MacBook Studio" ? .studio
+            : savedBackground.flatMap(Background.init(rawValue:)) ?? .automatic
         styleID = try c.decodeIfPresent(String.self, forKey: .styleID)
         harness = try c.decodeIfPresent(String.self, forKey: .harness)
         model = try c.decodeIfPresent(String.self, forKey: .model)
@@ -334,6 +344,31 @@ struct EditPrompt {
     var project: String?           // the Reels project it is in
     var result: String             // where to write the result
 
+    var background: EditSession.Background = .automatic
+
+    var roomFile: URL {
+        URL(fileURLWithPath: result).deletingLastPathComponent().appendingPathComponent("room.json")
+    }
+
+    func prepareBackground(script: URL?) throws {
+        guard background == .studio else { return }
+        guard let script else { throw CocoaError(.fileNoSuchFile) }
+        let folder = roomFile.deletingLastPathComponent()
+        let resources = script.deletingLastPathComponent()
+        let set = folder.appendingPathComponent("LiveStudio.py")
+        try Data(contentsOf: script).write(to: set, options: .atomic)
+        for name in ["StudioPlate.png", "StudioMotion.py", "StudioEarth.mp4"] {
+            try Data(contentsOf: resources.appendingPathComponent(name))
+                .write(to: folder.appendingPathComponent(name), options: .atomic)
+        }
+        let room: [String: Any] = [
+            "set": set.path, "animate": folder.appendingPathComponent("StudioMotion.py").path,
+            "look": ["match": 0.65, "ambient": [0.46, 0.49, 0.54],
+                     "windowLight": [0.84, 0.9, 1.0], "lampLight": [1.0, 0.98, 0.96]]
+        ]
+        try JSONSerialization.data(withJSONObject: room).write(to: roomFile, options: .atomic)
+    }
+
     func text(slashCommand: Bool) -> String {
         var lines: [String] = []
         if slashCommand { lines.append("/\(style.skill)") ; lines.append("") }
@@ -348,6 +383,23 @@ struct EditPrompt {
             lines.append("Edit the Clapless take in \(take) into a finished video.")
         }
         lines.append("")
+        switch background {
+        case .automatic: break
+        case .studio:
+            lines.append("Use Live Studio for every presenter shot, including revisions. Override the style's room. "
+                + "Pass --room \"\(roomFile.path)\" to every panel-reel room_reel.py invocation instead of the "
+                + "palette room file. Keep the graphics palette. Use the open floor version with moving screens "
+                + "and steam. Re-render earlier room versions. Check headroom, eye line and the desk edge on each take. "
+                + "If needed, center the presenter with one fixed crop before room rendering, preserving natural movement. "
+                + "For 1080×1920 footage with excessive headroom and a desk at 87% height, start with a 900×1600 crop "
+                + "at y=152 centered around the presenter, scale back to 1080×1920 and use --trim 0.08. "
+                + "Check the result and adjust for the actual recording.")
+            lines.append("")
+        case .camera:
+            lines.append("Keep the original camera background in every presenter shot. Skip room replacement and "
+                + "use the cut camera footage in place of the room render, including on revisions.")
+            lines.append("")
+        }
         lines.append("The take holds:")
         lines += tracks.map { "- \($0.name): \($0.detail)" }
         if !parts.isEmpty {

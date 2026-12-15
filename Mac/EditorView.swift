@@ -425,6 +425,24 @@ struct EditorView: View {
                      addStyle: { addingStyle = true })
             .equatable()
             .padding(.horizontal, 14).padding(.top, 14)
+        HStack(spacing: 10) {
+            if editor.session.background == .studio {
+                Image("StudioPreview")
+                    .resizable().scaledToFit().frame(width: 45, height: 80)
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                    .accessibilityLabel("Live studio with steaming coffee and animated displays")
+            }
+            Picker("Background", selection: $editor.session.background) {
+                ForEach(EditSession.Background.allCases, id: \.self) { background in
+                    Text(background.rawValue).tag(background)
+                }
+            }
+            .pickerStyle(.menu)
+            .font(Brand.font(12, 500))
+            .foregroundStyle(Brand.bone)
+        }
+        .disabled(editor.session.running != nil || editor.session.queued)
+        .padding(.horizontal, 14).padding(.top, 10)
         if let missing = agentProblem {
             Text(missing).font(Brand.font(11, 500)).foregroundStyle(Brand.amber)
                 .padding(.horizontal, 14).padding(.top, 6)
