@@ -66,6 +66,15 @@ of `reel` and `panel-reel` is the default; **Add a style…** adds more. Agents 
 offered: Claude Code (Sonnet 5.5 by default), Codex and OpenCode, with their models, and Ollama
 models under "On this Mac". The last choice is remembered.
 
+In the Mac editor, choose **Background** before starting an edit. **Style default** follows
+the selected skill. **Live Studio** gives the agent a Blender set for Reel's portrait
+presenter shots. **Original camera** asks it to keep the recorded room. The choice stays
+with the take. Each studio run gets the Blender set script, studio image, animation script, monitor clip
+and room configuration. The monitor plays a cropped, accelerated version of
+[Rotating Blue Marble](https://svs.gsfc.nasa.gov/3639/) by Adam Martin, NASA Scientific
+Visualization Studio, with Blue Marble data courtesy of Reto Stockli (NASA/GSFC).
+The editing agent applies the choice during rendering, so the source preview stays unchanged.
+
 **Edit** starts the agent in the background, unattended and with your own user's rights (it does
 not stop to ask permission for each command), in `~/Movies/Reels`. It never stops to ask questions:
 what it would have asked goes in its summary. It carries on if you close the window or quit

@@ -6,6 +6,7 @@ final class EditSessionTests: XCTestCase {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("edit-\(UUID().uuidString)/session.json")
         defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
         var session = EditSession()
+        session.background = .studio
         session.notes = "Keep the joke"
         session.comments = [.init(video: "source", start: 3, end: 7.5, text: "Cut this", created: Date(timeIntervalSince1970: 9))]
         session.runs = [.init(id: 1, started: Date(timeIntervalSince1970: 0), state: .done, harness: "claude",
@@ -16,6 +17,10 @@ final class EditSessionTests: XCTestCase {
 
         try Data(#"{"notes":"old"}"#.utf8).write(to: file)
         let old = EditSession.load(file)
+        XCTAssertEqual(old.background, .automatic)
+        try Data(#"{"background":"MacBook Studio","notes":"kept"}"#.utf8).write(to: file)
+        XCTAssertEqual(EditSession.load(file).background, .studio)
+        XCTAssertEqual(EditSession.load(file).notes, "kept")
         XCTAssertEqual(old.notes, "old")
         XCTAssertTrue(old.comments.isEmpty)
         XCTAssertFalse(old.queued)
@@ -165,6 +170,43 @@ final class EditResultTests: XCTestCase {
         XCTAssertEqual(EditSession.Run.State.ended(video: "/v1.mp4", stopped: true), .done)
         XCTAssertEqual(EditSession.Run.State.ended(video: nil, stopped: true), .stopped)
         XCTAssertEqual(EditSession.Run.State.ended(video: nil, stopped: false), .failed)
+    }
+
+    func testBackgroundHandoff() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("room \(UUID())")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var prompt = EditPrompt(take: "/t", tracks: [], media: [], notes: "", style: .named(after: "reel"),
+                                skillFile: nil, comments: [], revisionOf: "/v1", project: nil,
+                                result: dir.appendingPathComponent("result.json").path)
+        XCTAssertFalse(prompt.text(slashCommand: false).contains("--room"))
+        prompt.background = .camera
+        XCTAssertTrue(prompt.text(slashCommand: true).contains("original camera background"))
+        prompt.background = .studio
+        XCTAssertThrowsError(try prompt.prepareBackground(script: nil))
+        let resources = dir.appendingPathComponent("resources")
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        let script = resources.appendingPathComponent("source.py")
+        try Data("test".utf8).write(to: script)
+        XCTAssertThrowsError(try prompt.prepareBackground(script: script))
+        let plate = Data("plate".utf8)
+        try plate.write(to: resources.appendingPathComponent("StudioPlate.png"))
+        XCTAssertThrowsError(try prompt.prepareBackground(script: script))
+        try Data("motion".utf8).write(to: resources.appendingPathComponent("StudioMotion.py"))
+        try Data("clip".utf8).write(to: resources.appendingPathComponent("StudioEarth.mp4"))
+        try prompt.prepareBackground(script: script)
+        XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent("StudioPlate.png")), plate)
+        let room = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: prompt.roomFile)) as? [String: Any])
+        let set = try XCTUnwrap(room["set"] as? String)
+        let instruction = prompt.text(slashCommand: false)
+        XCTAssertTrue(instruction.contains("open floor"))
+        XCTAssertTrue(instruction.contains("one fixed crop"))
+        XCTAssertFalse(instruction.contains("chair"))
+        let motion = try XCTUnwrap(room["animate"] as? String)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: motion)), Data("motion".utf8))
+        XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent("StudioEarth.mp4")), Data("clip".utf8))
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: set)), Data("test".utf8))
+        XCTAssertTrue(prompt.text(slashCommand: false).contains("--room \"\(prompt.roomFile.path)\""))
     }
 
     func testThePromptTellsTheAgentToEndAfterDelivering() {
